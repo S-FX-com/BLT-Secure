@@ -99,7 +99,7 @@ class Blt_Secure_Crypto {
 				return new WP_Error( 'blt_secure_no_sodium', __( 'This value was encrypted with libsodium, which is no longer available.', 'blt-secure' ) );
 			}
 			$raw = base64_decode( substr( $envelope, strlen( self::ENVELOPE_SODIUM ) ), true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode
-			if ( false === $raw || strlen( $raw ) <= SODIUM_CRYPTO_SECRETBOX_NONCEBYTES ) {
+			if ( false === $raw || strlen( $raw ) < SODIUM_CRYPTO_SECRETBOX_NONCEBYTES + SODIUM_CRYPTO_SECRETBOX_MACBYTES ) {
 				return $this->tamper_error();
 			}
 			$nonce  = substr( $raw, 0, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES );
@@ -110,7 +110,7 @@ class Blt_Secure_Crypto {
 
 		if ( 0 === strpos( $envelope, self::ENVELOPE_OPENSSL ) ) {
 			$raw = base64_decode( substr( $envelope, strlen( self::ENVELOPE_OPENSSL ) ), true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode
-			if ( false === $raw || strlen( $raw ) <= 28 ) { // 12 iv + 16 tag.
+			if ( false === $raw || strlen( $raw ) < 28 ) { // 12 iv + 16 tag; an empty plaintext has no ciphertext bytes.
 				return $this->tamper_error();
 			}
 			$iv     = substr( $raw, 0, 12 );
