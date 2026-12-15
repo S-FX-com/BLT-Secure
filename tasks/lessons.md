@@ -134,3 +134,8 @@ the IOC deployer PUT list items into someone else's Cloudflare account.
 - **Buoy's `critical` severity opens an incident, marks backups suspect and blocks automated updates until a person triages it — and Buoy has no triage UI yet.** The bridge caps severity at `high` (`blt_secure_buoy_allow_critical` to lift it) so a regex heuristic cannot freeze updates on a client site.
 - **A findings list is only "complete" if nothing was cut and every scanner ran.** The bridge sends ≤199 findings plus a `blt_secure:truncated` sentinel (also when any scan result is missing, errored or partial); Buoy resolves absent findings only from a complete list.
 - **A change to Buoy that adds a command touches the `[HARD]` vocabulary** (`commands.ts`, the literal `Dispatch.php` match, vectors, both test suites, a DECISIONS entry with Shane's written approval). Prefer riding existing payloads.
+
+## Windows dev box
+
+- **A Windows junction is invisible to `is_link()`, `isLink()`, `isDir()` and `isFile()`** — `lstat()` returns no type at all, and `readlink()` on Windows resolves *any* path, so it cannot tell a junction from a plain directory either. The scanner treats a type-less entry on Windows as a link and reports it; the tests fall back to `mklink /J` when `symlink()` lacks privilege, and clean up with a plain `rmdir` (removes a junction or an empty directory without descending into the target).
+- **An authenticated-encryption envelope of an empty plaintext has zero ciphertext bytes.** The length guard must be `< header` not `<= header`, or `encrypt('')` can never be decrypted (shipped in v1.1.1; fixed 2026-12-15).
