@@ -138,6 +138,13 @@ the IOC deployer PUT list items into someone else's Cloudflare account.
 ## Windows dev box
 
 - **A Windows junction is invisible to `is_link()`, `isLink()`, `isDir()` and `isFile()`** — `lstat()` returns no type at all, and `readlink()` on Windows resolves *any* path, so it cannot tell a junction from a plain directory either. The scanner treats a type-less entry on Windows as a link and reports it; the tests fall back to `mklink /J` when `symlink()` lacks privilege, and clean up with a plain `rmdir` (removes a junction or an empty directory without descending into the target).
+- **Windows Defender quarantines the malware-scanner test fixtures.** Real-time protection flags the planted
+  `eval(base64_decode($_POST[...]))` files in `%TEMP%` within a second or two of `file_put_contents()`; the file
+  still `exists()` but is no longer readable, so the scanner finds nothing and
+  `Test_Malware_Hardening::test_php_hidden_in_a_data_file_and_handler_override_are_reported` and
+  `Test_Buoy_Bridge::test_real_scanner_output_flows_through_the_bridge` fail on the dev box while CI (Linux)
+  is green. Confirmed 2026-12-28 with `Get-MpThreatDetection` (process `php.exe`, resource the fixture path).
+  Not a plugin bug. Either add an exclusion for the PHP temp directory in Defender, or trust CI for those two.
 - **An authenticated-encryption envelope of an empty plaintext has zero ciphertext bytes.** The length guard must be `< header` not `<= header`, or `encrypt('')` can never be decrypted (shipped in v1.1.1; fixed 2026-12-15).
 
 ## Release signing key ceremony (spec 01, 2026-12-28)
