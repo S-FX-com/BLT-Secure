@@ -105,6 +105,21 @@ if ( ! function_exists( '__' ) ) {
 	}
 }
 
+if ( ! function_exists( '_n' ) ) {
+	/**
+	 * WP shim.
+	 *
+	 * @param string $single Singular.
+	 * @param string $plural Plural.
+	 * @param int    $number Count.
+	 * @param string $domain Domain.
+	 * @return string
+	 */
+	function _n( $single, $plural, $number, $domain = 'default' ) { // phpcs:ignore
+		return 1 === (int) $number ? $single : $plural;
+	}
+}
+
 if ( ! function_exists( 'wp_salt' ) ) {
 	/**
 	 * WP shim — deterministic per scheme for tests.
@@ -382,6 +397,25 @@ if ( ! function_exists( 'update_option' ) ) {
 	}
 }
 
+if ( ! function_exists( 'add_option' ) ) {
+	/**
+	 * WP shim — false when the option already exists.
+	 *
+	 * @param string $name     Option name.
+	 * @param mixed  $value    Value.
+	 * @param string $deprecated Unused.
+	 * @param mixed  $autoload Autoload flag (ignored).
+	 * @return bool
+	 */
+	function add_option( $name, $value = '', $deprecated = '', $autoload = null ) { // phpcs:ignore
+		if ( array_key_exists( $name, $GLOBALS['blt_test_options'] ) ) {
+			return false;
+		}
+		$GLOBALS['blt_test_options'][ $name ] = $value;
+		return true;
+	}
+}
+
 if ( ! function_exists( 'delete_option' ) ) {
 	/**
 	 * WP shim.
@@ -424,6 +458,7 @@ $blt_test_requires = array(
 	'includes/scanner/class-core-scanner.php',
 	'includes/scanner/class-malware-scanner.php',
 	'includes/scanner/class-baseline-scanner.php',
+	'includes/scanner/class-file-monitor.php',
 	'includes/scanner/class-yara.php',
 	'includes/cloudflare/rule-definitions.php',
 	'includes/cloudflare/class-cf-events.php',

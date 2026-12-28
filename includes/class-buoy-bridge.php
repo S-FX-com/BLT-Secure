@@ -120,7 +120,8 @@ class Blt_Secure_Buoy_Bridge {
 			get_option( 'blt_secure_malware_results', array() ),
 			get_option( 'blt_secure_baseline_results', array() ),
 			$this->whitelist,
-			$allow_critical
+			$allow_critical,
+			get_option( 'blt_secure_filemon_results', null )
 		);
 	}
 
@@ -134,9 +135,12 @@ class Blt_Secure_Buoy_Bridge {
 	 * @param mixed                     $baseline       Baseline scan payload.
 	 * @param Blt_Secure_Scan_Whitelist $whitelist      Finding whitelist.
 	 * @param bool                      $allow_critical Pass `critical` through.
+	 * @param mixed                     $filemon        File-monitor pass payload, or null when it has
+	 *                                                  not completed a pass (hourly and resumable, so
+	 *                                                  "not yet" does not make the list incomplete).
 	 * @return array<int,array{severity:string,signature:string,path:string}>
 	 */
-	public static function build( $core, $malware, $baseline, Blt_Secure_Scan_Whitelist $whitelist, $allow_critical = false ) {
+	public static function build( $core, $malware, $baseline, Blt_Secure_Scan_Whitelist $whitelist, $allow_critical = false, $filemon = null ) {
 		$rows       = array();
 		$incomplete = false;
 
@@ -145,6 +149,9 @@ class Blt_Secure_Buoy_Bridge {
 			array( $malware, 'findings', 'malware' ),
 			array( $baseline, 'findings', 'baseline' ),
 		);
+		if ( is_array( $filemon ) && ! empty( $filemon ) ) {
+			$sources[] = array( $filemon, 'findings', 'filemon' );
+		}
 
 		foreach ( $sources as $source ) {
 			list( $payload, $key, $scanner ) = $source;
@@ -229,6 +236,12 @@ class Blt_Secure_Buoy_Bridge {
 			// admin language does. Build the signature from the stable parts instead.
 			$stable    = isset( $finding['hash'] ) ? sha1( $type . '|' . $path . '|' . (string) $finding['hash'] . '|' . ( isset( $finding['line'] ) ? (int) $finding['line'] : 0 ) ) : $short;
 			$signature = 'malware_' . $type . ( '' !== $stable ? ':' . substr( $stable, 0, 12 ) : '' );
+		} elseif ( 'filemon' === $scanner ) {
+			$type      = isset( $finding['type'] ) ? preg_replace( '/[^a-z0-9_]/', '', strtolower( (string) $finding['type'] ) ) : 'change';
+			$path      = isset( $finding['path'] ) ? (string) $finding['path'] : '';
+			$severity  = isset( $finding['severity'] ) ? strtolower( (string) $finding['severity'] ) : 'medium';
+			$stable    = isset( $finding['hash'] ) ? sha1( $type . '|' . $path . '|' . (string) $finding['hash'] ) : $short;
+			$signature = 'filemon_' . $type . ( '' !== $stable ? ':' . substr( $stable, 0, 12 ) : '' );
 		} else {
 			$kind      = isset( $finding['kind'] ) ? preg_replace( '/[^a-z_]/', '', strtolower( (string) $finding['kind'] ) ) : 'drift';
 			$path      = isset( $finding['key'] ) ? (string) $finding['key'] : '';

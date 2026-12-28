@@ -209,8 +209,30 @@
 - [ ] 09 Cloudflare zone audit (SSL/TLS, DNS, DNSSEC, email auth, cache, origin lock) and the two-token model.
 - [ ] 10 Vulnerability intelligence.
 - [ ] 11 wp.org checksum verification + stat-only file-change monitor.
+  - [x] Code complete 2026-12-28 (branch `sfx/spec11-checksums-filemon`). 11a: on first sight of a wp.org-hosted plugin the baseline module fetches `plugin-checksums/{slug}/{version}.json` (≤5 fetches/scan, verdict cached per slug@version in `blt_secure_wporg_cache`, 404 cached as "absent", network error retried next scan); match → `trust: wporg_checksums`; mismatch → `drift` finding with `source: wporg` and `trust: wporg_mismatch`, baseline still recorded; a later state that matches the release exactly is adopted. 11b: `Blt_Secure_File_Monitor` + `Blt_Secure_Filemon` — hourly `blt_secure_filemon_tick`, stat-only snapshots (one non-autoloaded option per plugin/theme/upload-year directory), cursor-resumed with at least one directory per tick, findings for new PHP/config files, drop-ins, root edits, code written under uploads, mtime moving backwards; the changed set (≤500) is md5'd and run through the malware signatures + bad-hash map + `.htaccess` handler check; `file_changes` alert + health check; Ignore via `filemon` fingerprints; Buoy bridge carries `filemon_*` signatures. Unit: `tests/test-file-monitor.php`, `tests/test-baseline-confirmation.php` (wp.org section).
+  - [ ] **Smoke — pre-infected site:** on staging, edit one file of a wp.org plugin (e.g. add a line to Akismet's `akismet.php`) **before** activating BLT Secure, then run "Check integrity now" → the plugin is listed as "differs from the wordpress.org release" with the file named; restore the file and run again → the finding clears without an Ignore.
+  - [ ] **Smoke — premium/non-wp.org plugin:** a plugin not hosted on wp.org produces no network call (check the Timeline/debug log) and is baselined `first_seen`.
+  - [ ] **Smoke — drop-in within one tick:** copy any `object-cache.php` into `wp-content/` → "Check for changes now" on the Scanner tab lists `wp-content/object-cache.php` as high within the same pass; delete it → next pass is quiet.
+  - [ ] **Smoke — uploads webshell:** drop `<?php eval(base64_decode($_POST['x']));` as `wp-content/uploads/2026/12/x.php` → two findings on the next pass (code under uploads + malware hit); the Ignore button on each works and the ignore list shows the "File change monitor" scanner.
+  - [ ] **Smoke — plugin update is not noise:** update a plugin through wp-admin → the next pass reports no new-file finding for it (the Added tally still counts the files); copy a plugin update in by FTP instead → one medium finding for that plugin listing up to 10 new files.
+  - [ ] **Smoke — large site across ticks:** on a site with ≥30 plugins set `add_filter( 'blt_secure_filemon_tick_budget', fn() => 1 )` → "Check for changes now" shows "Checked N of M directories — continuing…" and completes after several requests without a PHP timeout; remove the filter.
+  - [ ] **Smoke — stalled cron:** disable WP-Cron for two days (or backdate `blt_secure_filemon_results[time]`) → the Health Check shows the "WP-Cron may not be running" warning.
 - [ ] 12 Resumable scanning + quarantine instead of delete.
 - [ ] 13 Enforced 2FA with grace period, admin reset, trusted device, passkeys.
 - [ ] 14 Persistent tamper-evident audit log.
 - [ ] 15 Sessions and credential hygiene.
 - [ ] 16 Database injection scanner.
+
+### Staging run order (one site, progressive — agreed 2026-12-28)
+
+One staging site, one Cloudflare zone, the plugin upgraded in place; a throwaway Free zone only for Block C.
+
+1. Install **v1.1.0** (from the v1.1.0 tag) and deploy Cloudflare on the paid zone so the old code writes its state.
+2. Upgrade straight to **v1.1.3** (first signed release) → MERGE GATE "upgrade from v1.1.0 with Cloudflare already deployed" and MERGE GATE "baseline upgrade from v1.1.0" (Phase 6 list above).
+3. **Block A — local hardening:** lockout, 2FA, slug, uploads (Phase 1 + Phase 6 smoke lists).
+4. **Block B — paid zone:** leaked credentials (Pro), Access, IOC, Cloudflare notifications runbook.
+5. **Remove all**, swap the token to the throwaway **Free zone** → **Block C:** Free-zone "Deploy all", leaked credentials (Free), Remove; then Bot Fight Mode on/revert (spec 08, after PR #16 is merged and v1.1.4 is cut).
+6. Downgrade to **v1.1.2** (no verifier) → MERGE GATE "updater positive path" with and without a GitHub token, offered v1.1.3 → installs; then "signed update positive path" v1.1.3 → v1.1.4 (spec 01).
+7. **Block D — scanners:** malware, baseline `version_bump`, spec 11 smoke items above, Bridge on a real site.
+8. **Block E — tampered/unsigned refused** on a throwaway release (spec 01).
+9. **Block F — alerts and legacy Worker**, **Block G — CI gates** last (they need a throwaway PR).

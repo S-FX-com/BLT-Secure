@@ -327,6 +327,35 @@
 		} );
 	}
 
+	// File change monitor: one tick per request; keep going until the pass is done.
+	var fmRunBtn = document.getElementById( 'blt-fm-run' );
+	if ( fmRunBtn ) {
+		var fmStatus = document.getElementById( 'blt-fm-status' );
+		var fmTick = function ( ticks ) {
+			post( 'blt_secure_filemon_run', {} ).then( function ( json ) {
+				if ( ! json.success ) {
+					fmRunBtn.disabled = false;
+					setMessage( fmStatus, ( json.data && json.data.message ) || cfg.i18n.scanError, true );
+					return;
+				}
+				if ( json.data.done || ticks >= 30 ) {
+					window.location.reload();
+					return;
+				}
+				setMessage( fmStatus, cfg.i18n.fileScanStep.replace( '%1$s', json.data.pos ).replace( '%2$s', json.data.units ), false );
+				fmTick( ticks + 1 );
+			} ).catch( function () {
+				fmRunBtn.disabled = false;
+				setMessage( fmStatus, cfg.i18n.scanError, true );
+			} );
+		};
+		fmRunBtn.addEventListener( 'click', function () {
+			fmRunBtn.disabled = true;
+			setMessage( fmStatus, cfg.i18n.fileScan, false );
+			fmTick( 0 );
+		} );
+	}
+
 	// Health Check: filter results by status (click a tally chip to show only
 	// pass/warn/fail/skip; click the active one again to show all).
 	var hcFilters = document.querySelectorAll( '.blt-hc-filter' );

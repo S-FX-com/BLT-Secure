@@ -38,8 +38,17 @@ class Blt_Secure_Baseline implements Blt_Secure_Module {
 
 	const MAX_FINDINGS = 100;
 	const MAX_REMOTE   = 5;       // wp.org checksum fetches per scan.
-	const EVENT_TTL    = 2592000; // 30 days.
-	const MAX_EVENTS   = 300;
+
+	/**
+	 * Cache of wp.org checksum verdicts, keyed by slug@version. A verdict is
+	 * tied to the hash of the files it was taken over, so any change on disk
+	 * re-verifies; "absent" (not published) is kept for the TTL. Non-autoloaded.
+	 */
+	const WPORG_CACHE_OPTION = 'blt_secure_wporg_cache';
+	const WPORG_CACHE_TTL    = 2592000; // 30 days.
+	const MAX_WPORG_CACHE    = 500;
+	const EVENT_TTL          = 2592000; // 30 days.
+	const MAX_EVENTS         = 300;
 
 	/**
 	 * Settings.
@@ -420,16 +429,25 @@ class Blt_Secure_Baseline implements Blt_Secure_Module {
 	/**
 	 * Whether wp.org's published checksums vouch for the files on disk.
 	 *
-	 * Only repository-hosted plugins are checkable (themes have no checksum
-	 * endpoint). Network calls are capped per scan; a failed fetch is simply
-	 * "not confirmed".
-	 *
 	 * @param array $target Target descriptor.
 	 * @param array $hashes Current hashes.
 	 * @return bool
 	 */
 	private function wporg_confirms( array $target, array $hashes ) {
-		if ( 0 !== strpos( $target['key'], 'plugin/' ) || '' === $target['slug'] || '' === $target['version'] || $this->remote_calls >= self::MAX_REMOTE ) {
+		$verdict = $this->wporg_verdict( $target, $hashes );
+		return 'match' === $verdict['verdict'];
+	}
+
+	/**
+	 * Whether a target is a plugin the wordpress.org repository hosts (so a
+	 * checksum manifest can exist for it). Read from the update transient
+	 * WordPress already keeps: no network.
+	 *
+	 * @param array $target Target descriptor.
+	 * @return bool
+	 */
+	protected function is_wporg_plugin( array $target ) {
+		if ( 0 !== strpos( $target['key'], 'plugin/' ) || '' === $target['slug'] || '' === $target['version'] ) {
 			return false;
 		}
 		$updates = get_site_transient( 'update_plugins' );
@@ -441,11 +459,17 @@ class Blt_Secure_Baseline implements Blt_Secure_Module {
 			}
 		}
 		$id = is_object( $info ) && isset( $info->id ) ? (string) $info->id : '';
-		if ( 0 !== strpos( $id, 'w.org/plugins/' ) ) {
-			return false;
-		}
+		return 0 === strpos( $id, 'w.org/plugins/' );
+	}
 
-		++$this->remote_calls;
+	/**
+	 * Fetch and parse the wp.org checksum manifest for a plugin version.
+	 *
+	 * @param array $target Target descriptor.
+	 * @return array|false|null Manifest; false when wp.org has none for this
+	 *                          version (404); null on a network or parse error.
+	 */
+	protected function fetch_manifest( array $target ) {
 		$response = wp_remote_get(
 			'https://downloads.wordpress.org/plugin-checksums/' . rawurlencode( $target['slug'] ) . '/' . rawurlencode( $target['version'] ) . '.json',
 			array(
@@ -453,11 +477,147 @@ class Blt_Secure_Baseline implements Blt_Secure_Module {
 				'limit_response_size' => 5242880,
 			)
 		);
-		if ( is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
+		if ( is_wp_error( $response ) ) {
+			return null;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		if ( 404 === $code ) {
 			return false;
 		}
-		$manifest = Blt_Secure_Baseline_Scanner::parse_manifest( wp_remote_retrieve_body( $response ) );
-		return null !== $manifest && Blt_Secure_Baseline_Scanner::matches_manifest( $hashes, $manifest );
+		if ( 200 !== $code ) {
+			return null;
+		}
+		return Blt_Secure_Baseline_Scanner::parse_manifest( wp_remote_retrieve_body( $response ) );
+	}
+
+	/**
+	 * Verify the files on disk against wp.org's published checksums, with a
+	 * per-scan fetch budget and a verdict cache.
+	 *
+	 *  - 'match':    every hashed file is in the manifest with a listed hash.
+	 *  - 'mismatch': at least one file differs, is extra, or is missing ('diff').
+	 *  - 'absent':   not a wp.org plugin, or wp.org publishes no manifest for
+	 *                this version (fail soft: baseline-only monitoring).
+	 *  - 'unknown':  budget exhausted or network error (fail soft: nothing
+	 *                cached, tried again next scan).
+	 *
+	 * @param array $target Target descriptor.
+	 * @param array $hashes Current hashes.
+	 * @return array{verdict:string,diff:array}
+	 */
+	private function wporg_verdict( array $target, array $hashes ) {
+		$none = array(
+			'verdict' => 'absent',
+			'diff'    => array(),
+		);
+		if ( ! $this->is_wporg_plugin( $target ) ) {
+			return $none;
+		}
+
+		$cache_key = $target['slug'] . '@' . $target['version'];
+		$sorted    = $hashes;
+		ksort( $sorted );
+		$hash = md5( (string) wp_json_encode( $sorted ) );
+		$now  = time();
+
+		$cache = get_option( self::WPORG_CACHE_OPTION, array() );
+		$cache = is_array( $cache ) ? $cache : array();
+		if ( isset( $cache[ $cache_key ] ) && is_array( $cache[ $cache_key ] ) ) {
+			$c     = $cache[ $cache_key ];
+			$fresh = isset( $c['time'] ) && ( $now - (int) $c['time'] ) < self::WPORG_CACHE_TTL;
+			if ( $fresh && 'absent' === $c['verdict'] ) {
+				return $none;
+			}
+			if ( $fresh && isset( $c['hash'] ) && $c['hash'] === $hash ) {
+				return array(
+					'verdict' => (string) $c['verdict'],
+					'diff'    => isset( $c['diff'] ) && is_array( $c['diff'] ) ? $c['diff'] : array(),
+				);
+			}
+		}
+
+		if ( $this->remote_calls >= self::MAX_REMOTE ) {
+			return array(
+				'verdict' => 'unknown',
+				'diff'    => array(),
+			);
+		}
+
+		++$this->remote_calls;
+		$manifest = $this->fetch_manifest( $target );
+		if ( null === $manifest ) {
+			return array(
+				'verdict' => 'unknown',
+				'diff'    => array(),
+			);
+		}
+
+		if ( false === $manifest ) {
+			$entry  = array(
+				'verdict' => 'absent',
+				'hash'    => '',
+				'time'    => $now,
+			);
+			$result = $none;
+		} else {
+			$diff   = Blt_Secure_Baseline_Scanner::manifest_diff( $hashes, $manifest );
+			$result = array(
+				'verdict' => Blt_Secure_Baseline_Scanner::has_changes( $diff ) ? 'mismatch' : 'match',
+				'diff'    => $diff,
+			);
+			$entry  = array(
+				'verdict' => $result['verdict'],
+				'hash'    => $hash,
+				'time'    => $now,
+				'diff'    => array(
+					'added'    => array_slice( $diff['added'], 0, 20 ),
+					'modified' => array_slice( $diff['modified'], 0, 20 ),
+					'removed'  => array_slice( $diff['removed'], 0, 20 ),
+				),
+			);
+		}
+
+		$cache[ $cache_key ] = $entry;
+		if ( count( $cache ) > self::MAX_WPORG_CACHE ) {
+			uasort(
+				$cache,
+				static function ( $a, $b ) {
+					return ( isset( $a['time'] ) ? (int) $a['time'] : 0 ) <=> ( isset( $b['time'] ) ? (int) $b['time'] : 0 );
+				}
+			);
+			$cache = array_slice( $cache, count( $cache ) - self::MAX_WPORG_CACHE, null, true );
+		}
+		update_option( self::WPORG_CACHE_OPTION, $cache, false );
+
+		return $result;
+	}
+
+	/**
+	 * A drift finding for files that differ from the wordpress.org release.
+	 *
+	 * @param array $target Target descriptor.
+	 * @param array $diff   manifest_diff() result.
+	 * @param array $hashes Current hashes.
+	 * @return array
+	 */
+	private function wporg_finding( array $target, array $diff, array $hashes ) {
+		$changed = array_merge( $diff['modified'], $diff['added'], $diff['removed'] );
+		return array(
+			'key'         => $target['key'],
+			'kind'        => 'drift',
+			'source'      => 'wporg',
+			'label'       => sprintf(
+				/* translators: %s: plugin name */
+				__( '%s — differs from the wordpress.org release', 'blt-secure' ),
+				$target['label']
+			),
+			'version'     => $target['version'],
+			'added'       => count( $diff['added'] ),
+			'modified'    => count( $diff['modified'] ),
+			'removed'     => count( $diff['removed'] ),
+			'files'       => array_slice( $changed, 0, 10 ),
+			'fingerprint' => Blt_Secure_Baseline_Scanner::drift_fingerprint( $target['key'], $target['version'], $changed, $hashes ),
+		);
 	}
 
 	/**
@@ -614,8 +774,22 @@ class Blt_Secure_Baseline implements Blt_Secure_Module {
 			}
 
 			if ( 'baseline' === $decision || 'accept' === $decision ) {
-				$new_trust = 'baseline' === $decision ? 'first_seen' : $trust; // first_seen = trust on first use.
-				$saved     = $this->store( self::store_name( $key ), $hashes );
+				$new_trust  = 'baseline' === $decision ? 'first_seen' : $trust; // first_seen = trust on first use.
+				$wporg_diff = null;
+				if ( 'baseline' === $decision ) {
+					// First sight: a site infected before BLT Secure was installed would
+					// otherwise baseline the infection. wp.org's checksums outrank
+					// trust-on-first-use when they exist; the baseline is still recorded
+					// so later changes are caught either way.
+					$verdict = $this->wporg_verdict( $target, $hashes );
+					if ( 'match' === $verdict['verdict'] ) {
+						$new_trust = 'wporg_checksums';
+					} elseif ( 'mismatch' === $verdict['verdict'] ) {
+						$new_trust  = 'wporg_mismatch';
+						$wporg_diff = $verdict['diff'];
+					}
+				}
+				$saved = $this->store( self::store_name( $key ), $hashes );
 				if ( $saved ) {
 					$next[ $key ] = array(
 						'version' => $target['version'],
@@ -628,6 +802,9 @@ class Blt_Secure_Baseline implements Blt_Secure_Module {
 					if ( 'accept' === $decision && isset( $events[ $key ] ) ) {
 						unset( $events[ $key ] );
 						$events_dirty = true;
+					}
+					if ( null !== $wporg_diff && count( $findings ) < self::MAX_FINDINGS ) {
+						$findings[] = $this->wporg_finding( $target, $wporg_diff, $hashes );
 					}
 				} else {
 					++$errors; // Could not persist: keep whatever was stored before.
@@ -672,10 +849,44 @@ class Blt_Secure_Baseline implements Blt_Secure_Module {
 			}
 
 			// 'compare': same version — any change is unexpected.
-			if ( Blt_Secure_Baseline_Scanner::has_changes( $diff ) && count( $findings ) < self::MAX_FINDINGS ) {
+			if ( ! Blt_Secure_Baseline_Scanner::has_changes( $diff ) ) {
+				// Unchanged since baseline, but never vouched for by wp.org (or known to
+				// differ from it): verify when the budget allows, so a pre-existing
+				// infection surfaces on a later scan even if the first one skipped it.
+				$trust_now = isset( $entry['trust'] ) ? (string) $entry['trust'] : 'first_seen';
+				if ( in_array( $trust_now, array( 'first_seen', 'wporg_mismatch' ), true ) ) {
+					$verdict = $this->wporg_verdict( $target, $hashes );
+					if ( 'match' === $verdict['verdict'] ) {
+						$next[ $key ]['trust'] = 'wporg_checksums';
+					} elseif ( 'mismatch' === $verdict['verdict'] ) {
+						$next[ $key ]['trust'] = 'wporg_mismatch';
+						if ( count( $findings ) < self::MAX_FINDINGS ) {
+							$findings[] = $this->wporg_finding( $target, $verdict['diff'], $hashes );
+						}
+					}
+				}
+				continue;
+			}
+
+			// Changed since the baseline. When the files now match the wp.org release
+			// exactly (a reinstall over FTP, or the pristine files restored after a
+			// mismatch), wp.org vouches for the new state: adopt it instead of
+			// flagging it. Any other change is drift.
+			$verdict = $this->wporg_verdict( $target, $hashes );
+			if ( 'match' === $verdict['verdict'] && $this->store( self::store_name( $key ), $hashes ) ) {
+				$next[ $key ] = array(
+					'version' => $target['version'],
+					'time'    => time(),
+					'trust'   => 'wporg_checksums',
+				);
+				continue;
+			}
+
+			if ( count( $findings ) < self::MAX_FINDINGS ) {
 				$findings[] = array(
 					'key'         => $key,
 					'kind'        => 'drift',
+					'source'      => 'baseline',
 					'label'       => $target['label'],
 					'version'     => $target['version'],
 					'added'       => count( $diff['added'] ),

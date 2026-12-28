@@ -185,3 +185,37 @@ Gotchas:
 - **No rebase before the release push.** The annotated tag must point at the tree that was built and
   signed. If main moved, the push is rejected, nothing is bumped or published, and the next push to main
   releases normally.
+
+## wp.org checksums and the file monitor (spec 11, 2026-12-28)
+
+- **The checksum manifest is `{"files": {"path": {"md5": "…" | ["…", "…"]}}}`** — `md5` can be a list
+  (the same path shipped with different line endings), so a match is "hash is in the list". Files the
+  manifest lists but the baseline scanner never hashes (CSS, images) must not count as "removed"; filter
+  with `is_hashable()` before comparing or every plugin mismatches.
+- **404 from `plugin-checksums/` means "not published for this version"**, not an error: cache it as
+  absent for 30 days or the five-fetch budget is burnt on the same premium plugins every scan. A network
+  error is cached as nothing so it is retried.
+- **A verdict is tied to the hash of the hashes it was taken over.** Cache by `slug@version` alone and a
+  file edited after the first scan keeps the cached "match"; cache by the hash-of-hashes and any edit
+  misses the cache and re-verifies, which is exactly the point.
+- **The fetch budget must be counted by the caller**, not inside the fetch, so a test double that overrides
+  the fetch still exhausts it — the first version of the cap test passed with 7 fetches for that reason.
+- **The old "only wp.org-confirm on a version change" rule made first sight the blind spot** the spec was
+  written for: a site infected before install baselined the infection with `trust: first_seen` and no
+  later scan ever questioned it. Now `first_seen` and `wporg_mismatch` entries are re-verified on every
+  scan the budget allows.
+- **Stat-only means `RecursiveDirectoryIterator` + a name filter before any `stat()`.** `getFilename()`
+  comes from the directory entry; `isFile()`/`getSize()`/`getMTime()` each stat. Filtering uploads by
+  name first is what keeps a 100k-media tree to a few hundred stats.
+- **Always process at least one unit per tick.** A budget check before the first unit means a host whose
+  budget is shorter than one plugin's walk never advances the cursor and the pass never completes; the
+  negative-budget test in `tests/test-file-monitor.php` exists to pin this.
+- **"New PHP file" per file is unusable noise in plugins** (every update adds dozens). Aggregate per
+  plugin/theme directory, and suppress entirely when the baseline module's update-event log shows
+  WordPress itself updated that directory since the last pass. Root, wp-content, drop-in and uploads
+  findings stay per file: nothing legitimate adds files there.
+- **An `add_option()` lock is atomic enough** (INSERT fails on the duplicate key); `update_option()` is
+  not. Expire it (5 minutes here) or a fatal mid-tick blocks the monitor forever.
+- **Uninstall never purged the per-extension baseline options** (`blt_secure_bl_*`, one per plugin/theme,
+  names derived from the key). The contract test only sees `const *_OPTION` literals, so derived names
+  need an explicit `LIKE` purge — added for both `blt_secure_bl_%` and the monitor's `blt_secure_fm_%`.
