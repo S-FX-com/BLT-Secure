@@ -185,3 +185,20 @@ Gotchas:
 - **No rebase before the release push.** The annotated tag must point at the tree that was built and
   signed. If main moved, the push is rejected, nothing is bumped or published, and the next push to main
   releases normally.
+
+## Cloudflare edge rules (spec 08, 2026-12-28)
+
+- **A "logged-in" cookie is a usable anonymity signal at the edge.** Blocking `/wp/v2/users` or `?author=`
+  outright breaks the block editor's author picker and admin user search. `not http.cookie contains
+  "wordpress_logged_in_"` keeps those working; a forged cookie only gets a bot as far as PHP, where the privacy
+  module blocks the same requests again. Edge first, PHP second, never edge only.
+- **A parameter name without regex:** `starts_with(lower(http.request.uri.query), "author=") or … contains
+  "&author="` matches the whole parameter; plain `contains "author="` also matches `coauthor=` and
+  `post_author=`. Same trick works for any query key on Free/Pro, where `matches` is unavailable.
+- **New coverage must consolidate into an existing ref.** The whole plugin is exactly 5 custom rules on Free.
+  A clause with a different action (challenge vs block) goes into the rule that already has that action as its
+  own OR branch, not into a new rule.
+- **PUT /zones/{id}/bot_management: the docs do not say whether it merges or replaces.** Send only the fields
+  you manage, snapshot those same fields from GET first (filling absent ones with the product default), and
+  revert by PUTting the snapshot. Keep the *first* snapshot across repeated enables. Enterprise zones have a
+  different product (Bot Management) with a different body: refuse, do not guess.

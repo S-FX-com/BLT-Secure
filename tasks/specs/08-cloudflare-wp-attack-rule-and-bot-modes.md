@@ -4,6 +4,17 @@
 review pass the whole plugin is exactly 5 on Free (pack 2 + country 1 + leaked-creds 1 + IOC 1). New coverage
 must **consolidate**, not add. `preflight_budget()` already refuses a deploy that would exceed the plan.
 
+## Status (2026-12-28, branch `sfx/spec08-attack-rule-bot-fight`)
+8a and 8b are **code complete**; 8c is the runbook `tasks/runbooks/cloudflare-notifications.md`. Decisions 3
+(fold TOR) and 4 (host-scoped list names) were approved 2026-12-28; TOR was already folded. Notes on what was
+built differently from the text below: `.zip` is not blocked at all (real downloads live in uploads and there is
+no regex to scope it to the root); author enumeration rides the existing ASN *challenge* rule as its own OR branch
+(same action, so no third rule), matching `author=` as a whole parameter name (`starts_with` or `&author=`) so
+`coauthor=`/`post_author=` are not caught; REST user enumeration and `?author=` both exempt requests carrying a
+`wordpress_logged_in_` cookie so the block editor's author picker keeps working; xmlrpc.php is blocked only while
+the local kill switch is on (the flag is part of the pack's config hash, so flipping it shows "Update available").
+Smoke items are under Phase 8 / 08 in `tasks/todo.md`.
+
 ## 8a — One consolidated WordPress-attack rule (S)
 Fold into the existing `blt-secure-custom-paths` rule (same ref → PATCH, no new rule):
 - dotfiles/config: `/.env`, `/.git`, `/.htaccess`, `/wp-config.`

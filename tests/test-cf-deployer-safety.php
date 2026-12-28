@@ -87,6 +87,13 @@ class Blt_Test_Fake_Cf {
 	public $fail = null;
 
 	/**
+	 * Zone bot_management config (GET returns it, PUT merges into it).
+	 *
+	 * @var array
+	 */
+	public $bot = array();
+
+	/**
 	 * Id counter.
 	 *
 	 * @var int
@@ -254,6 +261,18 @@ class Blt_Test_Fake_Cf {
 			return $this->ok( array( 'id' => 'zone123', 'name' => 'example.org', 'plan' => array( 'legacy_id' => $this->plan ) ) );
 		}
 
+		// Bot management (Bot Fight Mode / Super Bot Fight Mode).
+		if ( preg_match( '#^/zones/[^/]+/bot_management$#', $path ) ) {
+			if ( 'GET' === $method ) {
+				return $this->ok( $this->bot );
+			}
+			if ( 'PUT' === $method ) {
+				$this->bot = array_merge( $this->bot, is_array( $body ) ? $body : array() );
+				return $this->ok( $this->bot );
+			}
+			return $this->err( 405, 10000, 'method not allowed' );
+		}
+
 		// Rulesets.
 		if ( preg_match( '#^/zones/[^/]+/rulesets/phases/([^/]+)/entrypoint$#', $path, $m ) ) {
 			if ( 'GET' === $method ) {
@@ -416,6 +435,184 @@ class Test_Cf_Deployer_Safety extends TestCase {
 
 	private function deployer( Blt_Test_Fake_Cf $cf, Blt_Secure_Cloudflare_State $state, $host = 'example.org' ) {
 		return new Blt_Secure_Cloudflare_Deployer( $cf->api(), $state, $host );
+	}
+
+	// -------------------------------------------------------------------
+	// Bot Fight Mode: opt-in, plan-aware, revertible, never a "feature".
+	// -------------------------------------------------------------------
+
+	public function test_bot_fight_mode_is_not_a_deployable_feature() {
+		$cf    = new Blt_Test_Fake_Cf();
+		$state = $this->state();
+		$d     = $this->deployer( $cf, $state );
+		$this->assertNotContains( Blt_Secure_Cloudflare_Deployer::BOT_FIGHT_KEY, Blt_Secure_Cloudflare_Deployer::FEATURES );
+		$this->assertSame( 'blt_cf_unknown_feature', $d->deploy( Blt_Secure_Cloudflare_Deployer::BOT_FIGHT_KEY )->get_error_code() );
+		$this->assertSame( array(), $cf->log, 'no API call for an unknown feature' );
+	}
+
+	public function test_bot_fight_mode_on_free_sets_fight_mode_and_revert_restores_it() {
+		$cf       = new Blt_Test_Fake_Cf();
+		$cf->plan = 'free';
+		$cf->bot  = array( 'fight_mode' => false, 'enable_js' => true );
+		$state    = $this->state( 'example.org', 'free' );
+		$d        = $this->deployer( $cf, $state );
+
+		$record = $d->enable_bot_fight_mode();
+		$this->assertIsArray( $record );
+		$this->assertSame( 'bfm', $record['product'] );
+		$this->assertSame( array( 'fight_mode' => false ), $record['previous'] );
+		$this->assertSame( array( 'fight_mode' => true ), $record['applied'] );
+		$this->assertTrue( $cf->bot['fight_mode'] );
+		$this->assertTrue( $cf->bot['enable_js'], 'untouched fields are not sent' );
+		$this->assertSame( array( 'GET /zones/zone123', 'GET /zones/zone123/bot_management', 'PUT /zones/zone123/bot_management' ), $cf->log );
+		$this->assertIsArray( $state->deployment( Blt_Secure_Cloudflare_Deployer::BOT_FIGHT_KEY ) );
+
+		$this->assertTrue( $d->revert_bot_fight_mode() );
+		$this->assertFalse( $cf->bot['fight_mode'] );
+		$this->assertNull( $state->deployment( Blt_Secure_Cloudflare_Deployer::BOT_FIGHT_KEY ) );
+	}
+
+	public function test_super_bot_fight_mode_on_pro_leaves_likely_automated_alone() {
+		$cf       = new Blt_Test_Fake_Cf();
+		$cf->plan = 'pro';
+		$cf->bot  = array(
+			'sbfm_definitely_automated'       => 'allow',
+			'sbfm_verified_bots'              => 'block',
+			'sbfm_static_resource_protection' => true,
+			'optimize_wordpress'              => false,
+		);
+		$d = $this->deployer( $cf, $this->state( 'example.org', 'pro' ) );
+
+		$record = $d->enable_bot_fight_mode();
+		$this->assertSame( 'sbfm', $record['product'] );
+		$this->assertSame( 'managed_challenge', $cf->bot['sbfm_definitely_automated'] );
+		$this->assertSame( 'allow', $cf->bot['sbfm_verified_bots'] );
+		$this->assertFalse( $cf->bot['sbfm_static_resource_protection'] );
+		$this->assertTrue( $cf->bot['optimize_wordpress'] );
+		$this->assertArrayNotHasKey( 'sbfm_likely_automated', $cf->bot, 'never set on Pro (and not managed on Business)' );
+		$this->assertArrayNotHasKey( 'fight_mode', $cf->bot );
+		// The previous snapshot is what the zone had, field for field.
+		$this->assertSame( 'block', $record['previous']['sbfm_verified_bots'] );
+		$this->assertTrue( $record['previous']['sbfm_static_resource_protection'] );
+
+		$this->assertTrue( $d->revert_bot_fight_mode() );
+		$this->assertSame( 'allow', $cf->bot['sbfm_definitely_automated'] );
+		$this->assertSame( 'block', $cf->bot['sbfm_verified_bots'] );
+		$this->assertTrue( $cf->bot['sbfm_static_resource_protection'] );
+		$this->assertFalse( $cf->bot['optimize_wordpress'] );
+	}
+
+	public function test_business_snapshots_likely_automated_but_enable_does_not_change_it() {
+		$cf       = new Blt_Test_Fake_Cf();
+		$cf->plan = 'business';
+		$cf->bot  = array( 'sbfm_likely_automated' => 'managed_challenge' );
+		$d        = $this->deployer( $cf, $this->state( 'example.org', 'business' ) );
+
+		$record = $d->enable_bot_fight_mode();
+		$this->assertSame( 'managed_challenge', $record['previous']['sbfm_likely_automated'] );
+		$this->assertArrayNotHasKey( 'sbfm_likely_automated', $record['applied'] );
+		$this->assertSame( 'managed_challenge', $cf->bot['sbfm_likely_automated'] );
+	}
+
+	public function test_repeated_enable_keeps_the_first_snapshot() {
+		$cf       = new Blt_Test_Fake_Cf();
+		$cf->plan = 'free';
+		$cf->bot  = array( 'fight_mode' => false );
+		$state    = $this->state( 'example.org', 'free' );
+		$d        = $this->deployer( $cf, $state );
+
+		$d->enable_bot_fight_mode();
+		$this->assertTrue( $cf->bot['fight_mode'] );
+		$again = $d->enable_bot_fight_mode(); // GET now reports fight_mode = true.
+		$this->assertSame( array( 'fight_mode' => false ), $again['previous'], 'revert must go back to before the plugin touched it' );
+		$this->assertTrue( $d->revert_bot_fight_mode() );
+		$this->assertFalse( $cf->bot['fight_mode'] );
+	}
+
+	public function test_bot_fight_mode_refuses_enterprise_and_unknown_plans_without_touching_the_zone() {
+		foreach ( array( 'enterprise', '' ) as $plan ) {
+			$cf       = new Blt_Test_Fake_Cf();
+			$cf->plan = $plan;
+			$d        = $this->deployer( $cf, $this->state( 'example.org', $plan ) );
+			$this->assertSame( 'blt_cf_plan', $d->enable_bot_fight_mode()->get_error_code(), $plan );
+			$this->assertSame( 0, $cf->count( 'PUT' ) );
+			$this->assertSame( 0, $cf->count( 'GET /zones/zone123/bot_management' ) );
+		}
+	}
+
+	public function test_bot_fight_mode_scope_error_stores_nothing() {
+		$cf       = new Blt_Test_Fake_Cf();
+		$cf->plan = 'free';
+		$cf->fail = function ( $method, $path ) use ( $cf ) {
+			return false !== strpos( $path, '/bot_management' ) ? $cf->err( 403, 10000, 'Authentication error' ) : null;
+		};
+		$state = $this->state( 'example.org', 'free' );
+		$d     = $this->deployer( $cf, $state );
+		$this->assertSame( 'blt_cf_scope', $d->enable_bot_fight_mode()->get_error_code() );
+		$this->assertNull( $state->deployment( Blt_Secure_Cloudflare_Deployer::BOT_FIGHT_KEY ) );
+		$this->assertSame( 'blt_cf_validation', $d->revert_bot_fight_mode()->get_error_code(), 'nothing to revert' );
+	}
+
+	public function test_a_failed_revert_keeps_the_record_so_it_can_be_retried() {
+		$cf       = new Blt_Test_Fake_Cf();
+		$cf->plan = 'free';
+		$state    = $this->state( 'example.org', 'free' );
+		$d        = $this->deployer( $cf, $state );
+		$d->enable_bot_fight_mode();
+		$cf->fail = function ( $method, $path ) use ( $cf ) {
+			return 'PUT' === $method && false !== strpos( $path, '/bot_management' ) ? $cf->err( 500, 1000, 'boom' ) : null;
+		};
+		$this->assertInstanceOf( WP_Error::class, $d->revert_bot_fight_mode() );
+		$this->assertIsArray( $state->deployment( Blt_Secure_Cloudflare_Deployer::BOT_FIGHT_KEY ) );
+	}
+
+	public function test_remove_all_and_deploy_all_never_touch_bot_fight_mode() {
+		$cf       = new Blt_Test_Fake_Cf();
+		$cf->plan = 'free';
+		$state    = $this->state( 'example.org', 'free' );
+		$d        = $this->deployer( $cf, $state );
+		$d->enable_bot_fight_mode();
+		foreach ( Blt_Secure_Cloudflare_Deployer::FEATURES as $feature ) {
+			if ( 'access' === $feature || 'country_block' === $feature ) {
+				continue;
+			}
+			$d->deploy( $feature );
+		}
+		$d->remove_all();
+		$this->assertTrue( $cf->bot['fight_mode'], 'still on after deploy + remove all' );
+		$this->assertIsArray( $state->deployment( Blt_Secure_Cloudflare_Deployer::BOT_FIGHT_KEY ) );
+		$this->assertSame( 1, $cf->count( 'PUT /zones/zone123/bot_management' ) );
+	}
+
+	public function test_custom_pack_records_the_xmlrpc_choice_and_marks_stale_when_it_flips() {
+		$cf    = new Blt_Test_Fake_Cf();
+		$state = $this->state();
+		$d     = $this->deployer( $cf, $state );
+		$record = $d->deploy( 'custom_pack', array( 'block_xmlrpc' => true ) );
+		$this->assertTrue( $record['block_xmlrpc'] );
+		$this->assertStringContainsString( '/xmlrpc.php")', $this->rule_expression( $cf, 'blt-secure-custom-paths' ) );
+		$this->assertFalse( $state->is_stale( 'custom_pack', Blt_Secure_Rule_Definitions::config_hash( Blt_Secure_Rule_Definitions::custom_pack_rules( '', array( 'block_xmlrpc' => true ) ) ) ) );
+		$this->assertTrue( $state->is_stale( 'custom_pack', Blt_Secure_Rule_Definitions::config_hash( Blt_Secure_Rule_Definitions::custom_pack_rules( '', array( 'block_xmlrpc' => false ) ) ) ) );
+		// Redeploy with the switch off PATCHes the same ref: still 2 rules.
+		$d->deploy( 'custom_pack', array( 'block_xmlrpc' => false ) );
+		$this->assertStringNotContainsString( 'xmlrpc.php")', $this->rule_expression( $cf, 'blt-secure-custom-paths' ) );
+		$this->assertCount( 2, $cf->refs( Blt_Secure_Rule_Definitions::PHASE_CUSTOM ) );
+	}
+
+	/**
+	 * Expression of an own rule in the custom phase, by ref.
+	 *
+	 * @param Blt_Test_Fake_Cf $cf  Fake.
+	 * @param string           $ref Ref.
+	 * @return string
+	 */
+	private function rule_expression( Blt_Test_Fake_Cf $cf, $ref ) {
+		foreach ( $cf->phases[ Blt_Secure_Rule_Definitions::PHASE_CUSTOM ]['rules'] as $rule ) {
+			if ( isset( $rule['ref'] ) && $ref === $rule['ref'] ) {
+				return (string) $rule['expression'];
+			}
+		}
+		return '';
 	}
 
 	// -------------------------------------------------------------------
