@@ -39,11 +39,11 @@ class Test_Release_Signature extends TestCase {
 		return sodium_crypto_sign_detached( $bytes, self::$secret );
 	}
 
-	public function test_embedded_key_is_still_the_placeholder_until_the_ceremony() {
-		// The ceremony replaces the literal; until then everything fails closed.
-		$this->assertSame( 'REPLACE-WITH-RELEASE-PUBLIC-KEY', Blt_Secure_Release_Signature::PUBLIC_KEY );
-		$this->assertTrue( Blt_Secure_Release_Signature::key_is_placeholder() );
-		$this->assertNull( Blt_Secure_Release_Signature::decode_public_key() );
+	public function test_embedded_key_is_a_real_key_after_the_ceremony() {
+		// The ceremony ran on 2026-12-28: the literal is a 32-byte Ed25519 key.
+		$this->assertNotSame( 'REPLACE-WITH-RELEASE-PUBLIC-KEY', Blt_Secure_Release_Signature::PUBLIC_KEY );
+		$this->assertFalse( Blt_Secure_Release_Signature::key_is_placeholder() );
+		$this->assertSame( 32, strlen( Blt_Secure_Release_Signature::decode_public_key() ) );
 	}
 
 	public function test_decode_public_key_rejects_wrong_length_zeros_and_garbage() {
@@ -95,7 +95,8 @@ class Test_Release_Signature extends TestCase {
 	public function test_placeholder_key_fails_closed_even_with_a_valid_signature() {
 		$zip = random_bytes( 512 );
 		$sig = $this->sign( $zip );
-		$this->assertSame( 'blt_secure_sig_placeholder_key', Blt_Secure_Release_Signature::verify_bytes( $zip, $sig )->get_error_code() );
+		// Against the real embedded key a throwaway-key signature is simply invalid.
+		$this->assertSame( 'blt_secure_sig_invalid', Blt_Secure_Release_Signature::verify_bytes( $zip, $sig )->get_error_code() );
 		$this->assertSame( 'blt_secure_sig_placeholder_key', Blt_Secure_Release_Signature::verify_bytes( $zip, $sig, 'REPLACE-WITH-RELEASE-PUBLIC-KEY' )->get_error_code() );
 		$this->assertSame( 'blt_secure_sig_placeholder_key', Blt_Secure_Release_Signature::verify_bytes( $zip, $sig, base64_encode( str_repeat( "\0", 32 ) ) )->get_error_code() );
 	}
@@ -272,12 +273,12 @@ class Test_Updater_Signed_Download extends TestCase {
 		$this->assertSame( $result->get_error_message(), get_transient( Blt_Secure_Updater::REFUSED_TRANSIENT ) );
 	}
 
-	public function test_release_asset_with_placeholder_key_is_refused_after_download_and_file_deleted() {
+	public function test_release_asset_signed_by_another_key_is_refused_after_download_and_file_deleted() {
 		$zip    = random_bytes( 2048 );
 		$sig    = base64_encode( sodium_crypto_sign_detached( $zip, $this->secret ) ) . "\n";
 		$result = $this->guard_with_key( self::ZIP_URL, $zip, $sig );
 		$this->assertInstanceOf( WP_Error::class, $result );
-		$this->assertSame( 'blt_secure_sig_placeholder_key', $result->get_error_code(), 'embedded key is the placeholder: fail closed' );
+		$this->assertSame( 'blt_secure_sig_invalid', $result->get_error_code(), 'signed by a key other than the embedded release key: fail closed' );
 		$this->assertCount( 1, $GLOBALS['blt_test_deleted_files'], 'the unverified package is removed' );
 		$this->assertFileDoesNotExist( $GLOBALS['blt_test_deleted_files'][0] );
 		$this->assertNotEmpty( get_transient( Blt_Secure_Updater::REFUSED_TRANSIENT ) );
