@@ -33,7 +33,8 @@ such as a lockout that never blocked and a bypassable hidden login. Pending work
   v1.1.1 shipped anyway on 2026-11-17. This is the biggest risk to client sites today.
 - **Buoy link (Phase 7).** Stage 1 (spec 02) is coded but not staged. Stage 2 posture (spec 03), the
   critical-severity decision, Stage 3 commands (spec 04), and retiring the legacy dashboard (spec 06) remain.
-  Stage 3 is blocked on Shane's written approval.
+  Stage 3 was approved by Shane on 2026-12-28 (all nine open decisions approved that day; see
+  `tasks/decisions-request-2026-12.md`).
 - **Phase 8 roadmap.** Eleven specs (01, 07–16): signed releases and CI hardening, Turnstile, consolidated
   Cloudflare attack rule, zone audit, vulnerability intelligence, checksum file monitor, resumable scanning
   with quarantine, enforced 2FA with passkeys, tamper-evident audit log, session hygiene, and a database

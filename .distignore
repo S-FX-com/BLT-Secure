@@ -9,6 +9,7 @@
 /blt-family-smoke.php
 /composer.json
 /composer.lock
+/build
 /dashboard
 /node_modules
 /phpcs.xml.dist

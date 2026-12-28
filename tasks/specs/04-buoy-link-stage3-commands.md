@@ -1,9 +1,9 @@
-# 04 — Buoy link, stage 3: `secure.*` commands   ⛔ NEEDS SHANE'S WRITTEN APPROVAL
+# 04 — Buoy link, stage 3: `secure.*` commands   ✅ APPROVED BY SHANE 2026-12-28 (see `tasks/decisions-request-2026-12.md` outcome)
 
 Buoy's command vocabulary is `[HARD]` (spec §6.2): `commands.ts`, the literal `match` in
 `Dispatch.php`, the shared protocol vectors and both test suites. Adding a command needs
-Shane's written approval and a dated `DECISIONS.md` entry. **Do not start this spec until that
-is on file.** The proposal below is what to ask for — exact names and tiers.
+Shane's written approval and a dated `DECISIONS.md` entry. Approval was given 2026-12-28; **add the
+dated Buoy `DECISIONS.md` entry before the first Buoy-side commit.** The proposal below is what to ask for — exact names and tiers.
 
 ## Proposed commands
 | Command | Tier | Approval | Writes | Params | Behaviour |

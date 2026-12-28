@@ -139,3 +139,42 @@ the IOC deployer PUT list items into someone else's Cloudflare account.
 
 - **A Windows junction is invisible to `is_link()`, `isLink()`, `isDir()` and `isFile()`** — `lstat()` returns no type at all, and `readlink()` on Windows resolves *any* path, so it cannot tell a junction from a plain directory either. The scanner treats a type-less entry on Windows as a link and reports it; the tests fall back to `mklink /J` when `symlink()` lacks privilege, and clean up with a plain `rmdir` (removes a junction or an empty directory without descending into the target).
 - **An authenticated-encryption envelope of an empty plaintext has zero ciphertext bytes.** The length guard must be `< header` not `<= header`, or `encrypt('')` can never be decrypted (shipped in v1.1.1; fixed 2026-12-15).
+
+## Release signing key ceremony (spec 01, 2026-12-28)
+
+Releases are Ed25519-signed; client sites refuse any update whose signature does not verify with the
+public key embedded in `Blt_Secure_Release_Signature::PUBLIC_KEY`. Same scheme as Buoy's agent
+(DECISIONS D-2026-08-27-02). The ceremony, once:
+
+1. On a trusted machine, offline: `php .github/scripts/release-keygen.php`. It prints a PUBLIC and a
+   SECRET half, both base64. Nothing is written to disk.
+2. Paste the PUBLIC half into `const PUBLIC_KEY` in `includes/class-release-signature.php`, commit it on
+   a branch, open the PR.
+3. Store the SECRET half **only** as the repository Actions secret `BLT_SECURE_RELEASE_SIGNING_KEY`
+   (Settings → Secrets and variables → Actions). Then clear the terminal scrollback. The secret exists
+   in exactly one place; losing it means a new ceremony and a release that embeds the new public key,
+   which every site must install **before** the old key is retired (sites verify with the key in the
+   build they are running).
+4. Merge. The release workflow signs the zip, then verifies the signature with the key read out of the
+   built zip — a missing secret, a mismatched pair or a still-placeholder key stops the release before
+   anything is pushed or published.
+
+Gotchas:
+- **A placeholder key must fail closed, and does** — but a build that ships the placeholder would refuse
+  every future update on every site that installs it. That is why the verify step runs the real
+  verifier against the real zip; do not "temporarily" skip it.
+- **The signature is over the whole zip asset byte for byte.** Re-uploading or re-zipping an asset
+  invalidates it; the release workflow is the only thing that may publish assets.
+- **With a GitHub token the package URL is the API asset URL**, not the browser URL, so the tag cannot
+  be read off the URL. The guard then uses the version from the `update_plugins` transient and ties the
+  `.sig` to the exact asset by URL (`Blt_Secure_Updater::signature_asset()`), never by name alone.
+- **`upgrader_pre_download` returning a local path short-circuits the download**; the upgrader installs
+  that file and deletes it afterwards. Verify *before* returning the path; on failure delete the file
+  yourself and return a WP_Error, and leave the reason in the `blt_sec_update_refused` transient for the
+  admin notice (the upgrader's own error line is easy to miss on a cron-driven update).
+- **Bump markers are whole words in the head commit only** (`(^|\s)#minor(\s|$)`): `#minority` no longer
+  bumps minor, and a `#major` in an older commit of the same push no longer counts — put it in the
+  squash-merge title.
+- **No rebase before the release push.** The annotated tag must point at the tree that was built and
+  signed. If main moved, the push is rejected, nothing is bumped or published, and the next push to main
+  releases normally.

@@ -191,13 +191,19 @@
 - [ ] **Stage 1 staging smoke** — both transports (poll and push), site enrolled in Buoy.
 - [ ] **Stage 2 — posture in inventory** (no new commands) — `specs/03-buoy-link-stage2-posture.md`.
 - [x] **Findings triage in Buoy** — approved 2026-11-16 and built (Buoy PR #9): list + triage routes, scoped, step-up and a reason for critical, audited, dashboard view. `specs/05-buoy-findings-triage.md`.
-- [ ] **Decide whether BLT Secure sends `critical`** (`blt_secure_buoy_allow_critical`) now that triage exists; and stage-test the triage flow on a real site.
-- [ ] **Stage 3 — `secure.*` commands** — ⛔ needs Shane's written approval (`[HARD]` vocabulary) — `specs/04-buoy-link-stage3-commands.md`.
+- [x] **Decide whether BLT Secure sends `critical`** — decided 2026-12-28: no until Buoy has a triage UI; `blt_secure_buoy_allow_critical` stays off. Still to do: stage-test the triage flow on a real site.
+- [ ] **Stage 3 — `secure.*` commands** — approved by Shane 2026-12-28 (`secure.scan` first, then `secure.configure`); record the dated entry in Buoy's `DECISIONS.md` before starting — `specs/04-buoy-link-stage3-commands.md`.
 - [ ] **Retire the legacy fleet reporter and `dashboard/`** — after Stage 2 — `specs/06-retire-legacy-fleet.md`.
 
 ## Phase 8 — Elite platform roadmap (each item has a build spec in `tasks/specs/`)
 
 - [ ] 01 CI hardening: SHA-pinned actions, test-gated and reordered release, signed release zips verified by the updater.
+  - [x] Code complete 2026-12-28 (branch `sfx/spec01-signed-releases`): every action SHA-pinned; `release.yml` calls `ci.yml` and only releases on green; order is bump → build → sign → verify (contents + signature against the key embedded in the zip) → commit → annotated tag → push → publish zip + `.sig`; whole-word `#minor`/`#major` from the head commit only; `Blt_Secure_Release_Signature` + `Blt_Secure_Updater::guard_package()` verify Ed25519 in `upgrader_pre_download` and fail closed (no sodium, placeholder key, missing/invalid `.sig`, tampered zip); admin notice + Advanced-tab status. Unit: `tests/test-release-signature.php`.
+  - [ ] **Key ceremony** (approved 2026-12-28): run `php .github/scripts/release-keygen.php` offline, embed the public half in `Blt_Secure_Release_Signature::PUBLIC_KEY`, store the secret half as the Actions secret `BLT_SECURE_RELEASE_SIGNING_KEY`. Steps in `tasks/lessons.md`. **Until this is done, no release can be cut** (the workflow fails closed at the sign step).
+  - [ ] **MERGE GATE — first signed release:** the release after the ceremony publishes `blt-secure-X.Y.Z.zip` + `.zip.sig`; a v1.1.2 site (no verifier) installs it; that site then shows "Release signatures: every update is verified…" on the Advanced tab.
+  - [ ] **Smoke — signed update positive path:** a site on the first signed release is offered the next signed release and installs it, once WITH a GitHub token (API asset URL) and once WITHOUT (browser URL).
+  - [ ] **Smoke — tampered/unsigned refused:** on a throwaway release, replace the zip asset after signing (or delete the `.sig`) → the site refuses with the "BLT Secure update refused" notice on Plugins, the downloaded file is gone from `wp-content/upgrade`, and the plugin stays active on the old version.
+  - [ ] **Smoke — CI gates:** a PR with a failing test produces no release when merged (the `ci` job fails, `release` never runs, `main` is not bumped); a push whose title contains `#minority` bumps patch.
 - [ ] 07 Turnstile on login/register/lost-password/comments.
 - [ ] 08 Cloudflare: consolidated WordPress-attack rule, opt-in Bot Fight Mode, notifications runbook.
 - [ ] 09 Cloudflare zone audit (SSL/TLS, DNS, DNSSEC, email auth, cache, origin lock) and the two-token model.

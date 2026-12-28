@@ -18,3 +18,21 @@ question, what happens if nothing is decided, and a recommendation. A reply of t
 
 Not a decision but needed from the owner this week: credentials for a **staging site with one Free and
 one paid Cloudflare zone**, so the Phase 1–6 smoke checklists and the three MERGE GATE items can run.
+
+## Outcome — recorded 2026-12-28
+
+The owner approved all nine on 2026-12-28, each as recommended above. Shane's approval covers
+decision 1 (Stage 3 `secure.*` commands). If any answer differs from the recommendation, correct the
+line here and the matching DECISIONS entry.
+
+| # | Decision | Recorded answer |
+|---|---|---|
+| 9 | Release key ceremony | Yes — run it; signed BLT Secure zips (spec 01) reuse the Buoy key. |
+| 5 | Adopted vs created on upgrade | Keep the safe default; print manual cleanup steps in the card. |
+| 1 | Buoy `secure.scan` / `secure.configure` | Approved by Shane. Build `secure.scan` first; `secure.configure` follows. Still needs the dated entry in Buoy's `DECISIONS.md` before Stage 3 code starts. |
+| 2 | Send `critical` to Buoy | No until Buoy has a triage UI; `blt_secure_buoy_allow_critical` stays off by default. |
+| 6 | Retire legacy fleet reporter and `dashboard/` | Yes, after Stage 2 posture lands (spec 06). |
+| 7 | Cloudflare token model | Two tokens (enforce + read-only audit); Buoy holds none (D-2026-08-27-03 stands). |
+| 3 | TOR folded into ASN challenge rule | Fold (2 rules; fits the Free plan). |
+| 4 | Host-scoped IP-list names | Accept and document the one-list-per-Free-account limit. |
+| 8 | Small policy calls | (a) generic login error: yes. (b) `list_users` on `/wp/v2/users` for subscribers: no. (c) `fleet_command` leaves the shared event buffer: yes. |
