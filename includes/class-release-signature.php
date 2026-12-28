@@ -33,7 +33,7 @@ class Blt_Secure_Release_Signature {
 	 * public half here. CI refuses to publish a release whose embedded key
 	 * is still the placeholder or does not match the signing secret.
 	 */
-	const PUBLIC_KEY = 'REPLACE-WITH-RELEASE-PUBLIC-KEY';
+	const PUBLIC_KEY = 's6627eu+FVQmiHWSXC/Mp0g+/Sg+96NoVWIz0F0dpYw=';
 
 	/**
 	 * Length of an Ed25519 public key in bytes.
