@@ -136,7 +136,7 @@ $blt_secure_rules_limit = Blt_Secure_Rule_Definitions::custom_rule_limit( $blt_s
 						$blt_secure_stale     = $cf_state->is_stale( 'country_block', Blt_Secure_Rule_Definitions::config_hash( Blt_Secure_Rule_Definitions::country_block_rules( $blt_secure_countries, $blt_secure_login_only, $blt_secure_login_slug, $blt_secure_base ) ) );
 						$blt_secure_stale_msg = $blt_secure_slug_msg;
 					} elseif ( 'custom_pack' === $blt_secure_feature ) {
-						$blt_secure_stale     = $cf_state->is_stale( 'custom_pack', Blt_Secure_Rule_Definitions::config_hash( Blt_Secure_Rule_Definitions::custom_pack_rules( $blt_secure_base ) ) );
+						$blt_secure_stale     = $cf_state->is_stale( 'custom_pack', Blt_Secure_Rule_Definitions::config_hash( Blt_Secure_Rule_Definitions::custom_pack_rules( $blt_secure_base, array( 'block_xmlrpc' => $admin->block_xmlrpc_at_edge() ) ) ) );
 						$blt_secure_stale_msg = $blt_secure_def_msg;
 					} elseif ( 'leaked_creds' === $blt_secure_feature ) {
 						$blt_secure_stale     = $cf_state->is_stale( 'leaked_creds', Blt_Secure_Rule_Definitions::config_hash( Blt_Secure_Rule_Definitions::leaked_creds_rules( $blt_secure_plan ) ) );
@@ -214,6 +214,47 @@ $blt_secure_rules_limit = Blt_Secure_Rule_Definitions::custom_rule_limit( $blt_s
 					</p>
 				</div>
 			<?php endforeach; ?>
+		</div>
+
+		<?php
+		$blt_secure_bot_record  = $cf_state->deployment( Blt_Secure_Cloudflare_Deployer::BOT_FIGHT_KEY );
+		$blt_secure_bot_on      = is_array( $blt_secure_bot_record );
+		$blt_secure_bot_product = Blt_Secure_Rule_Definitions::bot_product( $blt_secure_plan );
+		$blt_secure_bot_title   = 'sbfm' === $blt_secure_bot_product ? __( 'Super Bot Fight Mode', 'blt-secure' ) : __( 'Bot Fight Mode', 'blt-secure' );
+		?>
+		<div class="blt-card blt-card-opt-in" id="blt-bot-fight">
+			<h3><?php echo esc_html( $blt_secure_bot_title ); ?> <span class="blt-badge"><?php esc_html_e( 'Opt-in', 'blt-secure' ); ?></span></h3>
+			<p>
+				<?php
+				if ( 'sbfm' === $blt_secure_bot_product ) {
+					esc_html_e( 'Challenges traffic Cloudflare scores as definitely automated, leaves verified bots and static resources alone, and turns on the WordPress optimisation. "Likely automated" is not changed: it catches real browsers behind corporate proxies and every Cloudflare Tunnel origin, so opt into that one in the dashboard if you want it.', 'blt-secure' );
+				} elseif ( 'enterprise' === $blt_secure_bot_product ) {
+					esc_html_e( 'Enterprise zones use Bot Management, which is configured in the Cloudflare dashboard.', 'blt-secure' );
+				} else {
+					esc_html_e( 'Cloudflare\'s free Bot Fight Mode challenges requests that match known bot patterns before they reach your server.', 'blt-secure' );
+				}
+				?>
+			</p>
+			<p class="description">
+				<strong><?php esc_html_e( 'Read before turning on:', 'blt-secure' ); ?></strong>
+				<?php esc_html_e( 'Bot Fight Mode cannot be bypassed by WAF skip rules or IP allow-lists. It may challenge Jetpack, WooCommerce and payment-gateway webhooks, WP-Cron loopback requests and mobile-app API traffic. It is never part of "Deploy all". Revert puts back exactly the settings the zone had before. Needs the token permission Zone → Bot Management: Edit.', 'blt-secure' ); ?>
+			</p>
+			<p class="blt-card-status">
+				<?php if ( $blt_secure_bot_on ) : ?>
+					<span class="blt-badge blt-badge-ok"><?php esc_html_e( 'On', 'blt-secure' ); ?></span>
+				<?php else : ?>
+					<span class="blt-badge"><?php esc_html_e( 'Off', 'blt-secure' ); ?></span>
+				<?php endif; ?>
+			</p>
+			<p class="blt-card-actions">
+				<button type="button" class="button button-primary blt-bot-enable" <?php disabled( ! $blt_secure_connected || 'enterprise' === $blt_secure_bot_product ); ?>>
+					<?php esc_html_e( 'Turn on', 'blt-secure' ); ?>
+				</button>
+				<button type="button" class="button blt-bot-revert" <?php disabled( ! $blt_secure_connected || ! $blt_secure_bot_on ); ?>>
+					<?php esc_html_e( 'Revert', 'blt-secure' ); ?>
+				</button>
+				<span class="blt-card-message description"></span>
+			</p>
 		</div>
 
 	<?php endif; ?>

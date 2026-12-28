@@ -34,7 +34,8 @@ WordPress hardening plugin with Cloudflare edge enforcement. Part of the S-FX **
 | Feature | Cloudflare phase / API |
 |---|---|
 | Managed WAF (WordPress) + OWASP Core Ruleset w/ paranoia+sensitivity controls | `http_request_firewall_managed` |
-| Custom rules: bad-ASN challenge, TOR challenge, sensitive-path block | `http_request_firewall_custom` |
+| Custom rules (2): challenge bad ASNs, TOR and anonymous `?author=` enumeration; block config/VCS probes, backup and log downloads, PHP under uploads, anonymous REST user enumeration, and xmlrpc.php while the kill switch is on | `http_request_firewall_custom` |
+| Bot Fight Mode / Super Bot Fight Mode (opt-in card, never in Deploy all, one-click revert) | `bot_management` |
 | Rate limiting on login + xmlrpc | `http_ratelimit` |
 | Leaked-credentials detection on the login form | leaked-credential-checks + custom rule |
 | Cloudflare Access app for `/wp-admin` | Access apps (account-scoped) |

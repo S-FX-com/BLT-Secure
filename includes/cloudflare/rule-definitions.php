@@ -316,17 +316,43 @@ class Blt_Secure_Rule_Definitions {
 	 * Two rules, not three: TOR exits (Cloudflare's "T1" pseudo-country) are
 	 * folded into the ASN challenge so the whole plugin fits Cloudflare's
 	 * Free budget of 5 custom rules (pack 2 + country 1 + leaked-creds 1 + IOC
-	 * 1). The challenge exempts /wp-json, /wp-cron.php and /xmlrpc.php so
-	 * webhooks, REST clients, WP-Cron loopbacks and Jetpack from cloud ASNs are
-	 * never challenged (they cannot solve a challenge).
+	 * 1). New coverage consolidates into these two refs (PATCH in place),
+	 * never adds a rule.
+	 *
+	 * `challenge` (managed_challenge): high-abuse ASNs and TOR, exempting
+	 * /wp-json, /wp-cron.php and /xmlrpc.php so webhooks, REST clients,
+	 * WP-Cron loopbacks and Jetpack from cloud ASNs are never challenged
+	 * (they cannot solve a challenge); plus `?author=N` user enumeration from
+	 * visitors without a logged-in cookie (challenged, not blocked: on Free
+	 * and Pro there is no regex, so the match is on the parameter name only).
+	 *
+	 * `paths` (block): the WordPress attack surface that no visitor ever
+	 * needs — wp-config / .env / .git / .htaccess probes, backup and log
+	 * downloads, PHP executed from uploads, REST user enumeration from
+	 * visitors without a logged-in cookie, and xmlrpc.php when the local
+	 * XML-RPC kill switch is on (so the edge and PHP agree).
+	 *
+	 * Only starts_with()/ends_with()/lower()/contains are used: none has a
+	 * plan restriction. Paths are rooted at the site's base path for
+	 * subdirectory installs.
+	 *
+	 * @see https://developers.cloudflare.com/ruleset-engine/rules-language/functions/
 	 *
 	 * @param string $base_path Site base path (subdirectory installs).
+	 * @param array  $opts      Optional. 'block_xmlrpc' (bool): the local
+	 *                          XML-RPC kill switch is on, so block
+	 *                          xmlrpc.php at the edge too. Default false.
 	 * @return array[] Rule payloads keyed by ref suffix.
 	 */
-	public static function custom_pack_rules( $base_path = '' ) {
+	public static function custom_pack_rules( $base_path = '', array $opts = array() ) {
 		$asns  = implode( ' ', array_map( 'intval', self::challenged_asns() ) );
 		$base  = self::normalize_base_path( $base_path );
 		$lower = 'lower(http.request.uri.path)';
+		$query = 'lower(http.request.uri.query)';
+		// A logged-in cookie is not proof of authentication, but enumeration
+		// bots never carry one, and a forged cookie only reaches PHP where the
+		// privacy module blocks the same requests again.
+		$anon = 'not http.cookie contains "wordpress_logged_in_"';
 
 		$exempt = array(
 			'starts_with(' . $lower . ', "' . $base . '/wp-json")',
@@ -334,22 +360,150 @@ class Blt_Secure_Rule_Definitions {
 			'starts_with(' . $lower . ', "' . $base . '/xmlrpc.php")',
 		);
 
+		$challenge = array(
+			'((ip.src.asnum in {' . $asns . '} or ip.src.country eq "T1") and not (' . implode( ' or ', $exempt ) . '))',
+			// "author=" as a whole parameter name: starts the query or follows "&",
+			// so coauthor= / post_author= are not matched.
+			'((starts_with(' . $query . ', "author=") or ' . $query . ' contains "&author=") and ' . $anon . ')',
+		);
+
+		$blocked = array(
+			// Config and VCS probes.
+			$lower . ' contains "/wp-config."',
+			$lower . ' contains "/.env"',
+			$lower . ' contains "/.git/"',
+			'ends_with(' . $lower . ', "/.git")',
+			'ends_with(' . $lower . ', "/.htaccess")',
+			// Backups and logs left in the web root.
+			'ends_with(' . $lower . ', ".sql")',
+			'ends_with(' . $lower . ', ".sql.gz")',
+			'ends_with(' . $lower . ', ".bak")',
+			'ends_with(' . $lower . ', "debug.log")',
+			// PHP executed from the uploads tree (the upload guard rejects these
+			// on the way in; this stops any that are already there from running).
+			'(starts_with(' . $lower . ', "' . $base . '/wp-content/uploads/") and (ends_with(' . $lower . ', ".php") or ends_with(' . $lower . ', ".phtml") or ends_with(' . $lower . ', ".phar")))',
+			// REST user enumeration from anonymous visitors.
+			'((starts_with(' . $lower . ', "' . $base . '/wp-json/wp/v2/users") or ' . $query . ' contains "rest_route=/wp/v2/users") and ' . $anon . ')',
+		);
+		if ( ! empty( $opts['block_xmlrpc'] ) ) {
+			$blocked[] = 'starts_with(' . $lower . ', "' . $base . '/xmlrpc.php")';
+		}
+
 		return array(
 			'asn'   => array(
 				'ref'         => 'blt-secure-custom-asn',
-				'description' => '[BLT Secure] Challenge high-abuse ASNs and TOR exits',
-				'expression'  => '((ip.src.asnum in {' . $asns . '} or ip.src.country eq "T1") and not (' . implode( ' or ', $exempt ) . '))',
+				'description' => '[BLT Secure] Challenge high-abuse ASNs, TOR exits and author enumeration',
+				'expression'  => '(' . implode( ' or ', $challenge ) . ')',
 				'action'      => 'managed_challenge',
 				'enabled'     => true,
 			),
 			'paths' => array(
 				'ref'         => 'blt-secure-custom-paths',
-				'description' => '[BLT Secure] Block sensitive path probes',
-				'expression'  => '(' . $lower . ' contains "/wp-config." or ' . $lower . ' contains "/.env" or ' . $lower . ' contains "/.git/" or ends_with(' . $lower . ', "/.git"))',
+				'description' => '[BLT Secure] Block WordPress attack paths (config, VCS, backups, PHP in uploads, user enumeration)',
+				'expression'  => '(' . implode( ' or ', $blocked ) . ')',
 				'action'      => 'block',
 				'enabled'     => true,
 			),
 		);
+	}
+
+	/**
+	 * Normalize a Cloudflare plan for the Bot Fight Mode family of settings:
+	 * which product the zone has, and therefore which request body
+	 * PUT /zones/{id}/bot_management accepts.
+	 *
+	 * @see https://developers.cloudflare.com/api/resources/bot_management/methods/update/
+	 *
+	 * @param string $plan Raw or normalized plan.
+	 * @return string 'bfm' (Free: Bot Fight Mode), 'sbfm' (Pro/Business: Super
+	 *                Bot Fight Mode), 'enterprise' (Bot Management, dashboard
+	 *                only), or '' when the plan is unknown.
+	 */
+	public static function bot_product( $plan ) {
+		switch ( self::normalize_plan( $plan ) ) {
+			case 'free':
+				return 'bfm';
+			case 'pro':
+			case 'business':
+				return 'sbfm';
+			case 'enterprise':
+				return 'enterprise';
+		}
+		return '';
+	}
+
+	/**
+	 * The writable bot_management fields this plugin manages for a plan, and
+	 * the value each takes when the zone has never had the product configured
+	 * (used to fill a previous-state snapshot when GET omits a field).
+	 *
+	 * @param string $plan Raw or normalized plan.
+	 * @return array<string,mixed> field => default, or empty when unmanaged.
+	 */
+	public static function bot_managed_fields( $plan ) {
+		switch ( self::bot_product( $plan ) ) {
+			case 'bfm':
+				return array( 'fight_mode' => false );
+			case 'sbfm':
+				$fields = array(
+					'sbfm_definitely_automated'       => 'allow',
+					'sbfm_verified_bots'              => 'allow',
+					'sbfm_static_resource_protection' => false,
+					'optimize_wordpress'              => false,
+				);
+				if ( 'business' === self::normalize_plan( $plan ) ) {
+					$fields['sbfm_likely_automated'] = 'allow';
+				}
+				return $fields;
+		}
+		return array();
+	}
+
+	/**
+	 * The bot_management body that turns the plan's bot product on.
+	 *
+	 * Free: Bot Fight Mode. Pro/Business: Super Bot Fight Mode with
+	 * "definitely automated" challenged, verified bots allowed, static
+	 * resources unprotected and the WordPress optimisation on. "Likely
+	 * automated" (Business) is deliberately left as it is: it catches real
+	 * browsers behind corporate proxies and every Cloudflare Tunnel origin,
+	 * and the operator should opt into it in the dashboard.
+	 *
+	 * @param string $plan Raw or normalized plan.
+	 * @return array Request body, or empty when the plan has no togglable product.
+	 */
+	public static function bot_fight_mode_body( $plan ) {
+		switch ( self::bot_product( $plan ) ) {
+			case 'bfm':
+				return array( 'fight_mode' => true );
+			case 'sbfm':
+				return array(
+					'sbfm_definitely_automated'       => 'managed_challenge',
+					'sbfm_verified_bots'              => 'allow',
+					'sbfm_static_resource_protection' => false,
+					'optimize_wordpress'              => true,
+				);
+		}
+		return array();
+	}
+
+	/**
+	 * Snapshot of the managed fields as the zone currently has them, from a
+	 * GET /zones/{id}/bot_management result, so Revert can put them back
+	 * exactly. Fields the API omitted take the product default.
+	 *
+	 * Pure function (unit-tested).
+	 *
+	 * @param array  $current GET result.
+	 * @param string $plan    Raw or normalized plan.
+	 * @return array<string,mixed>
+	 */
+	public static function bot_previous_state( array $current, $plan ) {
+		$previous = array();
+		foreach ( self::bot_managed_fields( $plan ) as $field => $default_value ) {
+			$previous[ $field ] = array_key_exists( $field, $current ) && null !== $current[ $field ] ? $current[ $field ] : $default_value;
+		}
+		return $previous;
 	}
 
 	/**

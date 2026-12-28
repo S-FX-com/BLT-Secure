@@ -63,6 +63,7 @@ class Blt_Secure_Admin {
 		add_action( 'wp_ajax_blt_secure_cf_delete_token', array( $this, 'ajax_delete_token' ) );
 		add_action( 'wp_ajax_blt_secure_cf_deploy', array( $this, 'ajax_deploy' ) );
 		add_action( 'wp_ajax_blt_secure_cf_remove', array( $this, 'ajax_remove' ) );
+		add_action( 'wp_ajax_blt_secure_cf_bot_fight', array( $this, 'ajax_bot_fight' ) );
 		add_action( 'wp_ajax_blt_secure_gh_save_token', array( $this, 'ajax_gh_save_token' ) );
 		add_action( 'wp_ajax_blt_secure_gh_delete_token', array( $this, 'ajax_gh_delete_token' ) );
 		add_action( 'wp_ajax_blt_secure_slack_save', array( $this, 'ajax_slack_save' ) );
@@ -260,6 +261,8 @@ class Blt_Secure_Admin {
 					/* translators: 1: current card number, 2: total cards */
 					'deployAllStep' => __( 'Deploying %1$s of %2$s…', 'blt-secure' ),
 					'deployAllDone' => __( 'All protections deployed.', 'blt-secure' ),
+					'botOn'         => __( 'On', 'blt-secure' ),
+					'botOff'        => __( 'Off', 'blt-secure' ),
 					/* translators: %s: number of failed cards */
 					'deployAllFail' => __( '%s card(s) failed — see the message on each card.', 'blt-secure' ),
 					/* translators: %s: number of skipped cards */
@@ -419,7 +422,9 @@ class Blt_Secure_Admin {
 			),
 			'custom_pack'   => array(
 				'title' => __( 'Custom rules pack', 'blt-secure' ),
-				'desc'  => __( 'Challenge high-abuse hosting ASNs and TOR exits (REST API, WP-Cron and XML-RPC are exempt so webhooks and loopbacks keep working); block wp-config / .env / .git probes outright. Uses 2 of your custom rules.', 'blt-secure' ),
+				'desc'  => $this->block_xmlrpc_at_edge()
+					? __( 'Challenge high-abuse hosting ASNs, TOR exits and ?author= enumeration (REST API, WP-Cron and XML-RPC are exempt from the ASN challenge so webhooks and loopbacks keep working). Block the WordPress attack surface outright: wp-config / .env / .git / .htaccess probes, .sql / .bak / debug.log downloads, PHP under wp-content/uploads, anonymous REST user enumeration, and xmlrpc.php (mirroring your XML-RPC kill switch). Uses 2 of your custom rules.', 'blt-secure' )
+					: __( 'Challenge high-abuse hosting ASNs, TOR exits and ?author= enumeration (REST API, WP-Cron and XML-RPC are exempt from the ASN challenge so webhooks and loopbacks keep working). Block the WordPress attack surface outright: wp-config / .env / .git / .htaccess probes, .sql / .bak / debug.log downloads, PHP under wp-content/uploads, and anonymous REST user enumeration. Turn the XML-RPC kill switch on to block xmlrpc.php at the edge too. Uses 2 of your custom rules.', 'blt-secure' ),
 			),
 			'country_block' => array(
 				'title' => __( 'Country blocking', 'blt-secure' ),
@@ -591,9 +596,12 @@ class Blt_Secure_Admin {
 		}
 
 		$config = array(
-			'login_slug' => (string) $this->plugin->options->get( 'login', 'slug', '' ),
-			'base_path'  => (string) wp_parse_url( home_url(), PHP_URL_PATH ),
-			'emails'     => array( get_option( 'admin_email' ) ),
+			'login_slug'   => (string) $this->plugin->options->get( 'login', 'slug', '' ),
+			'base_path'    => (string) wp_parse_url( home_url(), PHP_URL_PATH ),
+			'emails'       => array( get_option( 'admin_email' ) ),
+			// The custom pack blocks xmlrpc.php at the edge only while the local
+			// kill switch is on, so the edge and PHP never disagree.
+			'block_xmlrpc' => $this->block_xmlrpc_at_edge(),
 		);
 		// phpcs:disable WordPress.Security.NonceVerification.Missing -- guard() ran check_ajax_referer.
 		if ( isset( $_POST['paranoia'] ) ) {
@@ -902,6 +910,52 @@ class Blt_Secure_Admin {
 
 		$this->plugin->whitelist->remove( $fingerprint );
 		wp_send_json_success( array( 'message' => __( 'Finding restored.', 'blt-secure' ) ) );
+	}
+
+	/**
+	 * Whether the local XML-RPC kill switch is on (the module boots when the
+	 * setting is off), so the custom pack mirrors it at the edge.
+	 *
+	 * @return bool
+	 */
+	public function block_xmlrpc_at_edge() {
+		return ! $this->plugin->options->get( 'xmlrpc', 'enabled', false );
+	}
+
+	/**
+	 * Turn Bot Fight Mode / Super Bot Fight Mode on, or revert it. Never part
+	 * of "Deploy all".
+	 *
+	 * @return void
+	 */
+	public function ajax_bot_fight() {
+		$this->guard();
+
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- guard() ran check_ajax_referer.
+		$enable = isset( $_POST['enable'] ) && '1' === sanitize_text_field( wp_unslash( $_POST['enable'] ) );
+
+		$deployer = $this->deployer();
+		if ( is_wp_error( $deployer ) ) {
+			wp_send_json_error( array( 'message' => $deployer->get_error_message() ) );
+		}
+
+		$result = $enable ? $deployer->enable_bot_fight_mode() : $deployer->revert_bot_fight_mode();
+		if ( is_wp_error( $result ) ) {
+			$hint = '';
+			if ( 'blt_cf_scope' === $result->get_error_code() ) {
+				$hint = ' ' . __( 'Your token is missing Zone → Bot Management: Edit — add it at dash.cloudflare.com → My Profile → API Tokens, then retry.', 'blt-secure' );
+			}
+			wp_send_json_error( array( 'message' => $result->get_error_message() . $hint ) );
+		}
+
+		wp_send_json_success(
+			array(
+				'message' => $enable
+					? __( 'Bot protection is on. If webhooks, WP-Cron or an app stop working, use Revert.', 'blt-secure' )
+					: __( 'Reverted to the settings the zone had before.', 'blt-secure' ),
+				'enabled' => $enable,
+			)
+		);
 	}
 
 	/**

@@ -560,6 +560,46 @@
 		}
 	} );
 
+	// Bot Fight Mode: its own card, outside the data-feature set, so "Deploy
+	// all" can never reach it. Turn on / Revert only.
+	var botCard = document.getElementById( 'blt-bot-fight' );
+	if ( botCard ) {
+		var botRun = function ( enable ) {
+			var message = botCard.querySelector( '.blt-card-message' );
+			var badge = botCard.querySelector( '.blt-card-status .blt-badge' );
+			var buttons = botCard.querySelectorAll( 'button' );
+			buttons.forEach( function ( b ) {
+				b.disabled = true;
+			} );
+			setMessage( message, cfg.i18n.working, false );
+			post( 'blt_secure_cf_bot_fight', { enable: enable ? '1' : '0' } ).then( function ( json ) {
+				var on = json.success ? !! json.data.enabled : ! enable;
+				botCard.querySelector( '.blt-bot-enable' ).disabled = false;
+				botCard.querySelector( '.blt-bot-revert' ).disabled = ! on;
+				if ( json.success ) {
+					setMessage( message, json.data.message, false );
+					if ( badge ) {
+						badge.textContent = on ? cfg.i18n.botOn : cfg.i18n.botOff;
+						badge.className = 'blt-badge' + ( on ? ' blt-badge-ok' : '' );
+					}
+					return;
+				}
+				setMessage( message, json.data.message, true );
+			} ).catch( function () {
+				buttons.forEach( function ( b ) {
+					b.disabled = false;
+				} );
+				setMessage( message, cfg.i18n.error, true );
+			} );
+		};
+		botCard.querySelector( '.blt-bot-enable' ).addEventListener( 'click', function () {
+			botRun( true );
+		} );
+		botCard.querySelector( '.blt-bot-revert' ).addEventListener( 'click', function () {
+			botRun( false );
+		} );
+	}
+
 	// Deploy all: run every card sequentially (Cloudflare rate-limits bursts)
 	// except Access (opt-in only — it changes how you sign in) and country
 	// blocking when no valid country codes are listed. All card buttons are

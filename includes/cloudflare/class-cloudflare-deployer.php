@@ -230,7 +230,15 @@ class Blt_Secure_Cloudflare_Deployer {
 			case 'waf_managed':
 				return $this->deploy_waf_managed( $zone, $config, $plan );
 			case 'custom_pack':
-				return $this->deploy_ruleset_feature( $zone, 'custom_pack', Blt_Secure_Rule_Definitions::PHASE_CUSTOM, Blt_Secure_Rule_Definitions::custom_pack_rules( $base ), array(), $plan, array( 'blt-secure-custom-tor' ) );
+				return $this->deploy_ruleset_feature(
+					$zone,
+					'custom_pack',
+					Blt_Secure_Rule_Definitions::PHASE_CUSTOM,
+					Blt_Secure_Rule_Definitions::custom_pack_rules( $base, array( 'block_xmlrpc' => ! empty( $config['block_xmlrpc'] ) ) ),
+					array( 'block_xmlrpc' => ! empty( $config['block_xmlrpc'] ) ),
+					$plan,
+					array( 'blt-secure-custom-tor' )
+				);
 			case 'country_block':
 				return $this->deploy_country_block( $zone, $config, $plan );
 			case 'rate_limit':
@@ -242,6 +250,110 @@ class Blt_Secure_Cloudflare_Deployer {
 		}
 
 		return new WP_Error( 'blt_cf_unknown_feature', __( 'Unknown Cloudflare feature.', 'blt-secure' ) );
+	}
+
+	/**
+	 * State key for the Bot Fight Mode toggle. Deliberately NOT in FEATURES:
+	 * it is never part of deploy()/"Deploy all"/remove_all(), because it
+	 * cannot be bypassed by WAF skip rules and can challenge webhooks,
+	 * WP-Cron loopbacks and app traffic.
+	 */
+	const BOT_FIGHT_KEY = 'bot_fight';
+
+	/**
+	 * Turn the zone's bot product on (Free: Bot Fight Mode; Pro/Business:
+	 * Super Bot Fight Mode), remembering the previous settings so
+	 * revert_bot_fight_mode() can put them back exactly.
+	 *
+	 * Token needs Zone → Bot Management: Edit. Enterprise zones (Bot
+	 * Management) and unknown plans are refused: their body differs and the
+	 * dashboard is the right place for them.
+	 *
+	 * @see https://developers.cloudflare.com/api/resources/bot_management/methods/update/
+	 *
+	 * @return array|WP_Error The stored record (previous + applied).
+	 */
+	public function enable_bot_fight_mode() {
+		$this->notes = array();
+
+		$zone = $this->state->zone();
+		if ( empty( $zone['zone_id'] ) ) {
+			return new WP_Error( 'blt_cf_not_connected', __( 'Cloudflare is not connected yet — verify your token first.', 'blt-secure' ) );
+		}
+		$guard = $this->guard_host( $zone );
+		if ( is_wp_error( $guard ) ) {
+			return $guard;
+		}
+
+		$plan    = $this->current_plan( $zone );
+		$product = Blt_Secure_Rule_Definitions::bot_product( $plan );
+		if ( 'enterprise' === $product ) {
+			return new WP_Error( 'blt_cf_plan', __( 'Enterprise zones use Bot Management, which is configured in the Cloudflare dashboard, not here.', 'blt-secure' ) );
+		}
+		if ( '' === $product ) {
+			return new WP_Error( 'blt_cf_plan', __( 'Cloudflare did not report this zone\'s plan, so the bot settings were left exactly as they are. Try again in a minute.', 'blt-secure' ) );
+		}
+
+		$path    = '/zones/' . Blt_Secure_Cloudflare_Api::seg( $zone['zone_id'] ) . '/bot_management';
+		$current = $this->api->get( $path );
+		if ( is_wp_error( $current ) ) {
+			return $current;
+		}
+
+		// Keep the FIRST snapshot across repeated enables: Revert must go back
+		// to what the operator had before this plugin touched anything.
+		$record   = $this->state->deployment( self::BOT_FIGHT_KEY );
+		$previous = is_array( $record ) && isset( $record['previous'] ) && is_array( $record['previous'] ) && isset( $record['plan'] ) && $record['plan'] === $plan
+			? $record['previous']
+			: Blt_Secure_Rule_Definitions::bot_previous_state( is_array( $current ) ? $current : array(), $plan );
+
+		$body   = Blt_Secure_Rule_Definitions::bot_fight_mode_body( $plan );
+		$result = $this->api->put( $path, $body );
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+
+		$record = array(
+			'plan'     => $plan,
+			'product'  => $product,
+			'previous' => $previous,
+			'applied'  => $body,
+		);
+		$this->state->set_deployment( self::BOT_FIGHT_KEY, $record );
+
+		return $record;
+	}
+
+	/**
+	 * Put the bot settings back to the snapshot taken by
+	 * enable_bot_fight_mode() and forget the record.
+	 *
+	 * @return true|WP_Error
+	 */
+	public function revert_bot_fight_mode() {
+		$this->notes = array();
+
+		$zone = $this->state->zone();
+		if ( empty( $zone['zone_id'] ) ) {
+			return new WP_Error( 'blt_cf_not_connected', __( 'Cloudflare is not connected yet — verify your token first.', 'blt-secure' ) );
+		}
+		$guard = $this->guard_host( $zone );
+		if ( is_wp_error( $guard ) ) {
+			return $guard;
+		}
+
+		$record = $this->state->deployment( self::BOT_FIGHT_KEY );
+		if ( ! is_array( $record ) || empty( $record['previous'] ) || ! is_array( $record['previous'] ) ) {
+			return new WP_Error( 'blt_cf_validation', __( 'Nothing to revert: this plugin has not changed the bot settings on this zone.', 'blt-secure' ) );
+		}
+
+		$result = $this->api->put( '/zones/' . Blt_Secure_Cloudflare_Api::seg( $zone['zone_id'] ) . '/bot_management', $record['previous'] );
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+
+		$this->state->clear_deployment( self::BOT_FIGHT_KEY );
+		return true;
 	}
 
 	/**

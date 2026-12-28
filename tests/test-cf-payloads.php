@@ -62,7 +62,86 @@ class Test_Cf_Payloads extends TestCase {
 		foreach ( $rules as $rule ) {
 			$this->assertStringStartsWith( 'blt-secure-', $rule['ref'] );
 			$this->assertStringStartsWith( '[BLT Secure]', $rule['description'] );
+			// Expressions use only functions with no plan restriction.
+			$this->assertDoesNotMatchRegularExpression( '/\bmatches\b|regex|wildcard/', $rule['expression'] );
+			$this->assertLessThan( 4096, strlen( $rule['expression'] ), 'Cloudflare expression size limit' );
 		}
+	}
+
+	public function test_custom_pack_refs_are_unchanged_so_existing_deployments_patch_in_place() {
+		$rules = Blt_Secure_Rule_Definitions::custom_pack_rules();
+		$this->assertSame( 'blt-secure-custom-asn', $rules['asn']['ref'] );
+		$this->assertSame( 'blt-secure-custom-paths', $rules['paths']['ref'] );
+	}
+
+	public function test_consolidated_attack_paths_rule() {
+		$paths = Blt_Secure_Rule_Definitions::custom_pack_rules()['paths']['expression'];
+		$lower = 'lower(http.request.uri.path)';
+
+		// Dotfiles / config.
+		$this->assertStringContainsString( 'ends_with(' . $lower . ', "/.htaccess")', $paths );
+		$this->assertStringContainsString( 'ends_with(' . $lower . ', "/.git")', $paths );
+		// Backups and logs.
+		foreach ( array( '.sql', '.sql.gz', '.bak', 'debug.log' ) as $suffix ) {
+			$this->assertStringContainsString( 'ends_with(' . $lower . ', "' . $suffix . '")', $paths );
+		}
+		$this->assertStringNotContainsString( '.zip', $paths, 'zip is deliberately not blocked: real downloads live in uploads' );
+		// PHP in uploads, scoped to the uploads tree.
+		$this->assertStringContainsString( '(starts_with(' . $lower . ', "/wp-content/uploads/") and (ends_with(' . $lower . ', ".php") or ends_with(' . $lower . ', ".phtml") or ends_with(' . $lower . ', ".phar")))', $paths );
+		// REST user enumeration, anonymous only (editors use /wp/v2/users for the author picker).
+		$this->assertStringContainsString( '((starts_with(' . $lower . ', "/wp-json/wp/v2/users") or lower(http.request.uri.query) contains "rest_route=/wp/v2/users") and not http.cookie contains "wordpress_logged_in_")', $paths );
+		// xmlrpc only on request.
+		$this->assertStringNotContainsString( '/xmlrpc.php', $paths );
+		$with = Blt_Secure_Rule_Definitions::custom_pack_rules( '', array( 'block_xmlrpc' => true ) )['paths']['expression'];
+		$this->assertStringContainsString( ' or starts_with(' . $lower . ', "/xmlrpc.php"))', $with );
+		$this->assertNotSame(
+			Blt_Secure_Rule_Definitions::config_hash( Blt_Secure_Rule_Definitions::custom_pack_rules() ),
+			Blt_Secure_Rule_Definitions::config_hash( Blt_Secure_Rule_Definitions::custom_pack_rules( '', array( 'block_xmlrpc' => true ) ) ),
+			'the kill switch flipping must surface as "Update available"'
+		);
+	}
+
+	public function test_author_enumeration_is_challenged_not_blocked_and_matches_the_whole_parameter() {
+		$rules = Blt_Secure_Rule_Definitions::custom_pack_rules();
+		$asn   = $rules['asn']['expression'];
+		$query = 'lower(http.request.uri.query)';
+
+		$this->assertStringContainsString( '((starts_with(' . $query . ', "author=") or ' . $query . ' contains "&author=") and not http.cookie contains "wordpress_logged_in_")', $asn );
+		$this->assertStringNotContainsString( 'author=', $rules['paths']['expression'], 'author enumeration is a challenge, never a block' );
+		// contains "author=" alone would also match coauthor= / post_author=.
+		$this->assertStringNotContainsString( $query . ' contains "author="', $asn );
+		// The ASN exemptions do not exempt the author clause (it is its own OR branch).
+		$this->assertSame( 1, substr_count( $asn, ' and not (starts_with' ) );
+	}
+
+	public function test_bot_fight_mode_bodies_by_plan() {
+		$this->assertSame( 'bfm', Blt_Secure_Rule_Definitions::bot_product( 'free' ) );
+		$this->assertSame( 'sbfm', Blt_Secure_Rule_Definitions::bot_product( 'Pro Website' ) );
+		$this->assertSame( 'sbfm', Blt_Secure_Rule_Definitions::bot_product( 'business' ) );
+		$this->assertSame( 'enterprise', Blt_Secure_Rule_Definitions::bot_product( 'enterprise' ) );
+		$this->assertSame( '', Blt_Secure_Rule_Definitions::bot_product( '' ) );
+
+		$this->assertSame( array( 'fight_mode' => true ), Blt_Secure_Rule_Definitions::bot_fight_mode_body( 'free' ) );
+		$pro = Blt_Secure_Rule_Definitions::bot_fight_mode_body( 'pro' );
+		$this->assertSame( 'managed_challenge', $pro['sbfm_definitely_automated'] );
+		$this->assertSame( 'allow', $pro['sbfm_verified_bots'] );
+		$this->assertFalse( $pro['sbfm_static_resource_protection'] );
+		$this->assertTrue( $pro['optimize_wordpress'] );
+		$this->assertArrayNotHasKey( 'sbfm_likely_automated', $pro, 'Tunnel origins and proxies: operator opt-in only' );
+		$this->assertSame( $pro, Blt_Secure_Rule_Definitions::bot_fight_mode_body( 'business' ) );
+		$this->assertSame( array(), Blt_Secure_Rule_Definitions::bot_fight_mode_body( 'enterprise' ) );
+		$this->assertSame( array(), Blt_Secure_Rule_Definitions::bot_fight_mode_body( '' ) );
+	}
+
+	public function test_bot_previous_state_fills_missing_fields_with_product_defaults() {
+		$this->assertSame( array( 'fight_mode' => false ), Blt_Secure_Rule_Definitions::bot_previous_state( array(), 'free' ) );
+		$this->assertSame( array( 'fight_mode' => true ), Blt_Secure_Rule_Definitions::bot_previous_state( array( 'fight_mode' => true, 'enable_js' => true ), 'free' ) );
+		$biz = Blt_Secure_Rule_Definitions::bot_previous_state( array( 'sbfm_verified_bots' => 'block', 'sbfm_likely_automated' => null ), 'business' );
+		$this->assertSame( 'block', $biz['sbfm_verified_bots'] );
+		$this->assertSame( 'allow', $biz['sbfm_definitely_automated'] );
+		$this->assertSame( 'allow', $biz['sbfm_likely_automated'], 'null from the API takes the default' );
+		$this->assertArrayNotHasKey( 'sbfm_likely_automated', Blt_Secure_Rule_Definitions::bot_previous_state( array(), 'pro' ) );
+		$this->assertSame( array(), Blt_Secure_Rule_Definitions::bot_previous_state( array( 'fight_mode' => true ), 'enterprise' ) );
 	}
 
 	public function test_custom_pack_subdirectory_install_prefixes_paths() {
