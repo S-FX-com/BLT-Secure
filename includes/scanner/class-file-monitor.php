@@ -212,6 +212,7 @@ class Blt_Secure_File_Monitor {
 			$this->last_reason = 'unreadable';
 			return null;
 		}
+		ksort( $snapshot ); // Directory order is filesystem-dependent; snapshots are not.
 		return $snapshot;
 	}
 
