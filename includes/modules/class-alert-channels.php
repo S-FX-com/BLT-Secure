@@ -136,6 +136,7 @@ class Blt_Secure_Alert_Channels implements Blt_Secure_Module {
 			'malware_file_deleted',
 			'core_integrity_issues',
 			'baseline_drift',
+			'file_changes',
 			'activity_admin_granted',
 			'activity_user_registered',
 			'activity_user_updated',
@@ -285,6 +286,7 @@ class Blt_Secure_Alert_Channels implements Blt_Secure_Module {
 			'malware_findings'           => __( 'Malware signatures found', 'blt-secure' ),
 			'core_integrity_issues'      => __( 'Core files failed integrity check', 'blt-secure' ),
 			'baseline_drift'             => __( 'Plugin/theme changed unexpectedly', 'blt-secure' ),
+			'file_changes'               => __( 'Unexpected file changes detected', 'blt-secure' ),
 			'activity_admin_granted'     => __( 'A new administrator was granted', 'blt-secure' ),
 		);
 		return isset( $labels[ $type ] ) ? $labels[ $type ] : $type;

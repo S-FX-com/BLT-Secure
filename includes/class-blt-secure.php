@@ -112,6 +112,7 @@ final class Blt_Secure {
 			new Blt_Secure_Scanner( $this->options, $alerting, $this->whitelist ),
 			new Blt_Secure_Malware( $this->options, $alerting, $this->whitelist ),
 			new Blt_Secure_Baseline( $this->options, $alerting, $this->whitelist ),
+			new Blt_Secure_Filemon( $this->options, $alerting, $this->whitelist ),
 			new Blt_Secure_Ioc( $this->options, $this->credentials, $alerting ),
 			new Blt_Secure_Timeline( $this->options, $this->credentials, $alerting ),
 			new Blt_Secure_Fleet( $this->options, $this->credentials, $alerting, $this->whitelist ),

@@ -5,6 +5,7 @@
  * @var Blt_Secure_Scanner|null       $scanner   Core scanner module (null if disabled).
  * @var Blt_Secure_Malware|null       $malware   Malware module (null if disabled).
  * @var Blt_Secure_Baseline|null      $baseline  Baseline module (null if disabled).
+ * @var Blt_Secure_Filemon|null       $filemon   File-change monitor module (null if disabled).
  * @var Blt_Secure_Scan_Whitelist     $whitelist Shared finding whitelist.
  *
  * @package Blt_Secure
@@ -353,6 +354,133 @@ $blt_secure_sev_class = array(
 
 	<hr style="margin:32px 0;" />
 
+	<h2 class="blt-hc-cat"><?php esc_html_e( 'File change monitor', 'blt-secure' ); ?></h2>
+	<p class="description">
+		<?php esc_html_e( 'Every hour, checks the size and modification time of every PHP and server-config file under the site root and wp-content — no file contents are read, so it is cheap enough for shared hosting. Flags new PHP files, drop-ins, edits at the site root, code written under uploads and timestamps moved into the past, then runs only the changed files through the malware signatures. Large sites are checked across several hourly runs.', 'blt-secure' ); ?>
+	</p>
+
+	<?php if ( null === $filemon ) : ?>
+		<div class="notice notice-warning inline"><p><?php esc_html_e( 'The file change monitor is disabled.', 'blt-secure' ); ?></p></div>
+	<?php else : ?>
+		<?php
+		$blt_secure_fm          = $filemon->latest();
+		$blt_secure_fm_cursor   = $filemon->cursor();
+		$blt_secure_fm_findings = ( $blt_secure_fm && ! empty( $blt_secure_fm['findings'] ) ) ? $blt_secure_fm['findings'] : array();
+		$blt_secure_fm_active   = $whitelist->active( $blt_secure_fm_findings );
+		$blt_secure_fm_ignored  = $whitelist->ignored( $blt_secure_fm_findings );
+		?>
+
+		<?php if ( $blt_secure_fm ) : ?>
+			<?php
+			$blt_secure_fm_count = count( $blt_secure_fm_active );
+			$blt_secure_fm_clean = ( 0 === $blt_secure_fm_count );
+			?>
+			<div class="blt-hc-scoreboard">
+				<div class="blt-hc-score <?php echo $blt_secure_fm_clean ? 'blt-hc-score-good' : 'blt-hc-score-bad'; ?>">
+					<span class="blt-hc-score-num"><?php echo $blt_secure_fm_clean ? '✓' : esc_html( $blt_secure_fm_count ); ?></span>
+					<span class="blt-hc-score-label"><?php echo $blt_secure_fm_clean ? esc_html__( 'Quiet', 'blt-secure' ) : esc_html__( 'Changes', 'blt-secure' ); ?></span>
+				</div>
+				<ul class="blt-hc-tallies">
+					<li><strong><?php echo esc_html( isset( $blt_secure_fm['files'] ) ? (int) $blt_secure_fm['files'] : 0 ); ?></strong> <?php esc_html_e( 'Code files tracked', 'blt-secure' ); ?></li>
+					<li><strong><?php echo esc_html( isset( $blt_secure_fm['added'] ) ? (int) $blt_secure_fm['added'] : 0 ); ?></strong> <?php esc_html_e( 'Added', 'blt-secure' ); ?></li>
+					<li><strong><?php echo esc_html( isset( $blt_secure_fm['modified'] ) ? (int) $blt_secure_fm['modified'] : 0 ); ?></strong> <?php esc_html_e( 'Modified', 'blt-secure' ); ?></li>
+					<li><strong><?php echo esc_html( isset( $blt_secure_fm['removed'] ) ? (int) $blt_secure_fm['removed'] : 0 ); ?></strong> <?php esc_html_e( 'Removed', 'blt-secure' ); ?></li>
+				</ul>
+			</div>
+			<p class="blt-hc-meta">
+				<?php
+				printf(
+					/* translators: %s: human-readable time difference */
+					esc_html__( 'Last pass completed %s ago.', 'blt-secure' ),
+					esc_html( human_time_diff( (int) $blt_secure_fm['time'], time() ) )
+				);
+				if ( $blt_secure_fm_cursor ) {
+					echo ' ';
+					printf(
+						/* translators: 1: directories checked so far, 2: total directories */
+						esc_html__( 'A new pass is in progress (%1$d of %2$d directories).', 'blt-secure' ),
+						(int) $blt_secure_fm_cursor['pos'],
+						count( $blt_secure_fm_cursor['units'] )
+					);
+				}
+				?>
+			</p>
+		<?php else : ?>
+			<div class="blt-hc-scoreboard blt-hc-empty">
+				<p>
+					<?php
+					if ( $blt_secure_fm_cursor ) {
+						printf(
+							/* translators: 1: directories checked so far, 2: total directories */
+							esc_html__( 'The first pass is in progress (%1$d of %2$d directories). It records what is on disk; changes are reported from the next pass on.', 'blt-secure' ),
+							(int) $blt_secure_fm_cursor['pos'],
+							count( $blt_secure_fm_cursor['units'] )
+						);
+					} else {
+						esc_html_e( 'No pass has completed yet. The first pass records what is on disk; changes are reported from the next pass on.', 'blt-secure' );
+					}
+					?>
+				</p>
+			</div>
+		<?php endif; ?>
+
+		<p>
+			<button type="button" class="button button-primary" id="blt-fm-run"><?php esc_html_e( 'Check for changes now', 'blt-secure' ); ?></button>
+			<span id="blt-fm-status" class="blt-card-message"></span>
+		</p>
+
+		<?php if ( ! empty( $blt_secure_fm_active ) ) : ?>
+			<ul class="blt-hc-list">
+				<?php foreach ( $blt_secure_fm_active as $blt_secure_ff ) : ?>
+					<?php
+					$blt_secure_sev  = isset( $blt_secure_ff['severity'] ) ? $blt_secure_ff['severity'] : 'medium';
+					$blt_secure_cls  = isset( $blt_secure_sev_class[ $blt_secure_sev ] ) ? $blt_secure_sev_class[ $blt_secure_sev ] : 'blt-hc-warn';
+					$blt_secure_path = isset( $blt_secure_ff['path'] ) ? $blt_secure_ff['path'] : '';
+					$blt_secure_desc = isset( $blt_secure_ff['description'] ) ? $blt_secure_ff['description'] : '';
+					?>
+					<li class="blt-hc-item <?php echo esc_attr( $blt_secure_cls ); ?>">
+						<span class="blt-hc-icon" aria-hidden="true">!</span>
+						<span class="blt-hc-body">
+							<span class="blt-hc-title"><code><?php echo esc_html( $blt_secure_path ); ?></code></span>
+							<span class="blt-hc-msg">
+								<strong><?php echo esc_html( ucfirst( $blt_secure_sev ) ); ?>:</strong>
+								<?php echo esc_html( $blt_secure_desc ); ?>
+							</span>
+							<?php if ( ! empty( $blt_secure_ff['files'] ) ) : ?>
+								<span class="blt-hc-details"><code><?php echo esc_html( implode( ', ', $blt_secure_ff['files'] ) ); ?></code><?php echo ( isset( $blt_secure_ff['count'] ) && (int) $blt_secure_ff['count'] > count( $blt_secure_ff['files'] ) ) ? ' …' : ''; ?></span>
+							<?php endif; ?>
+						</span>
+						<span class="blt-hc-actions">
+							<?php blt_secure_ignore_button( 'filemon', isset( $blt_secure_ff['fingerprint'] ) ? $blt_secure_ff['fingerprint'] : '', $blt_secure_path . ' — ' . $blt_secure_desc ); ?>
+						</span>
+					</li>
+				<?php endforeach; ?>
+			</ul>
+			<?php if ( ! empty( $blt_secure_fm['truncated'] ) ) : ?>
+				<p class="description"><?php esc_html_e( 'Not everything could be checked in this pass (too many changes or an oversized directory) — review these and the next pass will cover the rest.', 'blt-secure' ); ?></p>
+			<?php endif; ?>
+		<?php elseif ( $blt_secure_fm && empty( $blt_secure_fm_ignored ) ) : ?>
+			<div class="notice notice-success inline"><p><?php esc_html_e( 'No unexpected file changes since the previous pass.', 'blt-secure' ); ?></p></div>
+		<?php endif; ?>
+
+		<?php
+		if ( ! empty( $blt_secure_fm_ignored ) ) {
+			$blt_secure_items = array();
+			foreach ( $blt_secure_fm_ignored as $blt_secure_ff ) {
+				$blt_secure_items[] = array(
+					'title'       => isset( $blt_secure_ff['path'] ) ? $blt_secure_ff['path'] : '',
+					'meta'        => isset( $blt_secure_ff['description'] ) ? $blt_secure_ff['description'] : '',
+					'fingerprint' => isset( $blt_secure_ff['fingerprint'] ) ? $blt_secure_ff['fingerprint'] : '',
+				);
+			}
+			blt_secure_ignored_details( $blt_secure_items );
+		}
+		?>
+
+	<?php endif; ?>
+
+	<hr style="margin:32px 0;" />
+
 	<h2 class="blt-hc-cat"><?php esc_html_e( 'Ignore list', 'blt-secure' ); ?></h2>
 	<p class="description">
 		<?php esc_html_e( 'Everything ignored across all scanners, including findings that no longer appear in the latest scan results. Restoring an entry makes the finding count again the next time it is detected.', 'blt-secure' ); ?>
@@ -372,6 +500,7 @@ $blt_secure_sev_class = array(
 		'core'     => __( 'Core files', 'blt-secure' ),
 		'malware'  => __( 'Malware', 'blt-secure' ),
 		'baseline' => __( 'Plugin & theme integrity', 'blt-secure' ),
+		'filemon'  => __( 'File change monitor', 'blt-secure' ),
 	);
 	?>
 

@@ -254,6 +254,9 @@ class Blt_Secure_Admin {
 					'iocSync'       => __( 'Syncing threat-intel feeds…', 'blt-secure' ),
 					'polling'       => __( 'Polling Cloudflare…', 'blt-secure' ),
 					'baseScan'      => __( 'Checking plugin/theme integrity…', 'blt-secure' ),
+					'fileScan'      => __( 'Checking for file changes…', 'blt-secure' ),
+					/* translators: 1: directories checked so far, 2: total directories */
+					'fileScanStep'  => __( 'Checked %1$s of %2$s directories — continuing…', 'blt-secure' ),
 					'reporting'     => __( 'Reporting to dashboard…', 'blt-secure' ),
 					/* translators: %s: file path */
 					'confirmDelete' => __( 'Permanently delete "%s" from the server? This cannot be undone.', 'blt-secure' ),
@@ -396,6 +399,7 @@ class Blt_Secure_Admin {
 		$scanner   = isset( $this->plugin->modules['scanner'] ) ? $this->plugin->modules['scanner'] : null;
 		$malware   = isset( $this->plugin->modules['malware'] ) ? $this->plugin->modules['malware'] : null;
 		$baseline  = isset( $this->plugin->modules['baseline'] ) ? $this->plugin->modules['baseline'] : null;
+		$filemon   = isset( $this->plugin->modules['filemon'] ) ? $this->plugin->modules['filemon'] : null;
 		$ioc       = isset( $this->plugin->modules['ioc'] ) ? $this->plugin->modules['ioc'] : null;
 		$timeline  = isset( $this->plugin->modules['timeline'] ) ? $this->plugin->modules['timeline'] : null;
 
@@ -846,6 +850,7 @@ class Blt_Secure_Admin {
 				'core'     => $this->stored_findings( Blt_Secure_Scanner::RESULTS_OPTION, 'issues' ),
 				'malware'  => $this->stored_findings( Blt_Secure_Malware::RESULTS_OPTION, 'findings' ),
 				'baseline' => $this->stored_findings( Blt_Secure_Baseline::RESULTS_OPTION, 'findings' ),
+				'filemon'  => $this->stored_findings( Blt_Secure_Filemon::RESULTS_OPTION, 'findings' ),
 			)
 		);
 		if ( null === $stored ) {

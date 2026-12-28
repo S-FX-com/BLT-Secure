@@ -79,6 +79,11 @@ function blt_secure_uninstall_site() {
 		delete_option( 'blt_secure_baseline_results' );
 		delete_option( 'blt_secure_baselines' );
 		delete_option( 'blt_secure_baseline_events' );
+		delete_option( 'blt_secure_wporg_cache' );
+		delete_option( 'blt_secure_filemon_results' );
+		delete_option( 'blt_secure_filemon_cursor' );
+		delete_option( 'blt_secure_filemon_index' );
+		delete_option( 'blt_secure_filemon_lock' );
 		delete_option( 'blt_secure_scan_whitelist' );
 
 		// plugin-update-checker cron (per site; its state is a network option,
@@ -99,6 +104,15 @@ function blt_secure_uninstall_site() {
 			    OR option_name LIKE '\_transient\_timeout\_blt\_sec\_%'"
 		);
 
+		// Per-extension baseline hashes and per-directory file-monitor snapshots
+		// (one option each, names derived from the key).
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->query(
+			"DELETE FROM {$wpdb->options}
+			 WHERE option_name LIKE 'blt\_secure\_bl\_%'
+			    OR option_name LIKE 'blt\_secure\_fm\_%'"
+		);
+
 		wp_clear_scheduled_hook( 'blt_secure_refresh_cf_ips' );
 		wp_clear_scheduled_hook( 'blt_secure_health_scan' );
 		wp_clear_scheduled_hook( 'blt_secure_core_scan' );
@@ -106,6 +120,7 @@ function blt_secure_uninstall_site() {
 		wp_clear_scheduled_hook( 'blt_secure_ioc_sync' );
 		wp_clear_scheduled_hook( 'blt_secure_timeline_poll' );
 		wp_clear_scheduled_hook( 'blt_secure_baseline_scan' );
+		wp_clear_scheduled_hook( 'blt_secure_filemon_tick' );
 		wp_clear_scheduled_hook( 'blt_secure_fleet_report' );
 		wp_clear_scheduled_hook( 'blt_secure_fleet_pull' );
 		wp_clear_scheduled_hook( 'blt_secure_fleet_push' );

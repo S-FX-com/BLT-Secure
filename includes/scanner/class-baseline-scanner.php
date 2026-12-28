@@ -239,6 +239,45 @@ class Blt_Secure_Baseline_Scanner {
 	}
 
 	/**
+	 * Diff the files on disk against a published manifest: files whose hash is
+	 * not in the manifest's list, files the manifest does not know, and
+	 * hashable files the manifest lists that are missing on disk. Files the
+	 * manifest lists but this scanner never hashes (CSS, images…) are not
+	 * reported as removed: they were never checked.
+	 *
+	 * Pure function (unit-tested).
+	 *
+	 * @param array $hashes   path => md5 for the extension on disk.
+	 * @param array $manifest path => md5 list (see parse_manifest()).
+	 * @return array{added:string[],modified:string[],removed:string[]}
+	 */
+	public static function manifest_diff( array $hashes, array $manifest ) {
+		$added    = array();
+		$modified = array();
+		$removed  = array();
+		foreach ( $hashes as $path => $hash ) {
+			if ( ! isset( $manifest[ $path ] ) ) {
+				$added[] = (string) $path;
+			} elseif ( ! in_array( (string) $hash, $manifest[ $path ], true ) ) {
+				$modified[] = (string) $path;
+			}
+		}
+		foreach ( $manifest as $path => $sums ) {
+			if ( ! isset( $hashes[ $path ] ) && self::is_hashable( $path ) ) {
+				$removed[] = (string) $path;
+			}
+		}
+		sort( $added );
+		sort( $modified );
+		sort( $removed );
+		return array(
+			'added'    => $added,
+			'modified' => $modified,
+			'removed'  => $removed,
+		);
+	}
+
+	/**
 	 * Content-sensitive whitelist fingerprint for a drift finding.
 	 *
 	 * Pure function (unit-tested). Folds the current hash of every changed

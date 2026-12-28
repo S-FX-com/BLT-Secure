@@ -1,5 +1,22 @@
 # 11 — wp.org checksum verification + stat-only file-change monitor
 
+**Status: code complete 2026-12-28** (branch `sfx/spec11-checksums-filemon`). Staging smoke items are in
+`tasks/todo.md` under Phase 8 → 11.
+
+Built as specified, with these deviations:
+- **Themes are not checksum-verified.** wordpress.org publishes no checksum endpoint for themes
+  (`downloads.wordpress.org/plugin-checksums/` only), so themes keep the baseline path with `trust: first_seen`.
+- **wp.org verification is not only on first sight.** A `first_seen` baseline is re-verified on later scans
+  when the fetch budget allows (so a site whose first scan ran offline still gets checked), and a local
+  change that makes a plugin match the wp.org release exactly (reinstall over FTP, pristine files restored)
+  is adopted as the new baseline with `trust: wporg_checksums` instead of being flagged as drift.
+- **The monitor tracks code files only**, everywhere (PHP extensions + `.htaccess`/`.user.ini`/`php.ini`/
+  `web.config`), rather than every file under wp-content: media and assets cannot execute, and this keeps a
+  30k-file site's snapshots at a few hundred KB spread over one option per plugin/theme directory.
+- **New files inside a plugin/theme are one aggregated finding per directory**, and are not reported at all
+  when the baseline module's update-event log shows WordPress updated that plugin/theme since the last pass.
+  Root-level, wp-content-level, drop-in and uploads findings are per file.
+
 ## 11a — wp.org plugin checksums (replaces trust-on-first-use)
 The baseline monitor hashes whatever is on disk the first time it sees an extension, so a site that is already
 infected baselines the infection. For plugins hosted on wordpress.org, verify against

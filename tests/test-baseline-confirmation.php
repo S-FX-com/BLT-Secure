@@ -23,12 +23,38 @@ class Blt_Test_Baseline extends Blt_Secure_Baseline {
 	public $fake_targets = array();
 
 	/**
+	 * Manifests by slug@version: array (manifest), false (404) or null (error).
+	 *
+	 * @var array
+	 */
+	public $fake_manifests = array();
+
+	/**
+	 * Fetches made.
+	 *
+	 * @var string[]
+	 */
+	public $fetched = array();
+
+	/**
 	 * Targets.
 	 *
 	 * @return array[]
 	 */
 	protected function targets() {
 		return $this->fake_targets;
+	}
+
+	/**
+	 * Manifest from the fake map (counts as a fetch).
+	 *
+	 * @param array $target Target.
+	 * @return array|false|null
+	 */
+	protected function fetch_manifest( array $target ) {
+		$key             = $target['slug'] . '@' . $target['version'];
+		$this->fetched[] = $key;
+		return array_key_exists( $key, $this->fake_manifests ) ? $this->fake_manifests[ $key ] : null;
 	}
 }
 
@@ -45,8 +71,9 @@ class Test_Baseline_Confirmation extends TestCase {
 	private $dir;
 
 	protected function setUp(): void {
-		$GLOBALS['blt_test_options'] = array();
-		$this->dir                   = sys_get_temp_dir() . '/blt-bl-' . uniqid( '', true );
+		$GLOBALS['blt_test_options']         = array();
+		$GLOBALS['blt_test_site_transients'] = array();
+		$this->dir                           = sys_get_temp_dir() . '/blt-bl-' . uniqid( '', true );
 		mkdir( $this->dir . '/plug', 0777, true );
 		file_put_contents( $this->dir . '/plug/plug.php', '<?php // v1' );
 	}
@@ -98,6 +125,181 @@ class Test_Baseline_Confirmation extends TestCase {
 			),
 		);
 		return $module;
+	}
+
+	/**
+	 * Module over one fake wp.org-hosted plugin (the update transient says so).
+	 *
+	 * @param string $version Version.
+	 * @param mixed  $manifest Manifest for this version: array, false (404) or null (error).
+	 * @return Blt_Test_Baseline
+	 */
+	private function wporg_module( $version, $manifest ) {
+		$module                         = $this->module( $version );
+		$module->fake_targets[0]['slug'] = 'plug';
+		$module->fake_manifests         = array( 'plug@' . $version => $manifest );
+
+		$GLOBALS['blt_test_site_transients']['update_plugins'] = (object) array(
+			'response'  => array(),
+			'no_update' => array( 'plug/plug.php' => (object) array( 'id' => 'w.org/plugins/plug' ) ),
+		);
+		return $module;
+	}
+
+	/**
+	 * Manifest matching what is on disk.
+	 *
+	 * @return array
+	 */
+	private function matching_manifest() {
+		return array( 'plug.php' => array( md5_file( $this->dir . '/plug/plug.php' ) ) );
+	}
+
+	// -------------------------------------------------------------------
+	// wp.org checksums outrank trust-on-first-use (spec 11a).
+	// -------------------------------------------------------------------
+
+	public function test_manifest_diff_reports_modified_extra_and_missing_hashable_files_only() {
+		$manifest = array(
+			'a.php'     => array( 'aa', 'aa2' ),
+			'b.php'     => array( 'bb' ),
+			'style.css' => array( 'cc' ),
+			'gone.php'  => array( 'dd' ),
+		);
+		$diff     = Blt_Secure_Baseline_Scanner::manifest_diff(
+			array(
+				'a.php'     => 'aa2',
+				'b.php'     => 'changed',
+				'extra.php' => 'ee',
+				'big.php'   => 'big:123',
+			),
+			$manifest
+		);
+		$this->assertSame( array( 'big.php', 'extra.php' ), $diff['added'] );
+		$this->assertSame( array( 'b.php' ), $diff['modified'] );
+		$this->assertSame( array( 'gone.php' ), $diff['removed'], 'style.css is never hashed, so never "removed"' );
+		$this->assertFalse( Blt_Secure_Baseline_Scanner::has_changes( Blt_Secure_Baseline_Scanner::manifest_diff( array( 'a.php' => 'aa' ), array( 'a.php' => array( 'aa' ) ) ) ) );
+	}
+
+	public function test_first_sight_of_a_clean_wporg_plugin_is_trusted_by_checksums_not_first_use() {
+		$module  = $this->wporg_module( '1.0', $this->matching_manifest() );
+		$payload = $module->run_scan();
+		$this->assertSame( array(), $payload['findings'] );
+		$this->assertSame( 'wporg_checksums', get_option( Blt_Secure_Baseline::BASELINE_OPTION )['plugin/plug']['trust'] );
+		$this->assertSame( array( 'plug@1.0' ), $module->fetched );
+		// Verdict is cached: the next scan does not fetch again.
+		$module->run_scan();
+		$this->assertSame( array( 'plug@1.0' ), $module->fetched );
+		$this->assertArrayHasKey( 'plug@1.0', get_option( Blt_Secure_Baseline::WPORG_CACHE_OPTION ) );
+	}
+
+	public function test_a_site_infected_before_install_is_flagged_on_first_sight_and_still_baselined() {
+		// On disk: plug.php is tampered relative to the release.
+		$module  = $this->wporg_module( '1.0', array( 'plug.php' => array( md5( '<?php // pristine' ) ) ) );
+		$payload = $module->run_scan();
+
+		$this->assertCount( 1, $payload['findings'] );
+		$f = $payload['findings'][0];
+		$this->assertSame( 'drift', $f['kind'] );
+		$this->assertSame( 'wporg', $f['source'] );
+		$this->assertSame( 1, $f['modified'] );
+		$this->assertSame( array( 'plug.php' ), $f['files'] );
+		$this->assertStringContainsString( 'wordpress.org', $f['label'] );
+		$index = get_option( Blt_Secure_Baseline::BASELINE_OPTION );
+		$this->assertSame( 'wporg_mismatch', $index['plugin/plug']['trust'] );
+		$this->assertSame( array( 'plug.php' => md5_file( $this->dir . '/plug/plug.php' ) ), get_option( Blt_Secure_Baseline::store_name( 'plugin/plug' ) ), 'baseline recorded so later changes are still caught' );
+
+		// Unchanged next scan: the finding persists from the cache, no refetch.
+		$payload = $module->run_scan();
+		$this->assertCount( 1, $payload['findings'] );
+		$this->assertSame( 'wporg', $payload['findings'][0]['source'] );
+		$this->assertSame( array( 'plug@1.0' ), $module->fetched );
+
+		// Operator reinstalls the pristine file: re-verified (new hash), trust upgraded, finding gone.
+		file_put_contents( $this->dir . '/plug/plug.php', '<?php // pristine' );
+		$payload = $module->run_scan();
+		$this->assertSame( array(), $payload['findings'], 'the files now match the release: wp.org vouches for the new state, so it is adopted rather than flagged as local drift' );
+		$this->assertSame( array( 'plug.php' => md5( '<?php // pristine' ) ), get_option( Blt_Secure_Baseline::store_name( 'plugin/plug' ) ) );
+		$this->assertSame( 'wporg_checksums', get_option( Blt_Secure_Baseline::BASELINE_OPTION )['plugin/plug']['trust'] );
+		$this->assertSame( array( 'plug@1.0', 'plug@1.0' ), $module->fetched );
+	}
+
+	public function test_an_unverified_first_seen_baseline_is_verified_on_a_later_scan() {
+		// First scan: network error → first_seen, nothing cached.
+		$module  = $this->wporg_module( '1.0', null );
+		$payload = $module->run_scan();
+		$this->assertSame( array(), $payload['findings'] );
+		$this->assertSame( 'first_seen', get_option( Blt_Secure_Baseline::BASELINE_OPTION )['plugin/plug']['trust'] );
+		$this->assertFalse( get_option( Blt_Secure_Baseline::WPORG_CACHE_OPTION ) );
+
+		// Later scan, wp.org reachable and the file was tampered before install.
+		$module->fake_manifests = array( 'plug@1.0' => array( 'plug.php' => array( md5( '<?php // pristine' ) ) ) );
+		$payload                = $module->run_scan();
+		$this->assertCount( 1, $payload['findings'] );
+		$this->assertSame( 'wporg', $payload['findings'][0]['source'] );
+		$this->assertSame( 'wporg_mismatch', get_option( Blt_Secure_Baseline::BASELINE_OPTION )['plugin/plug']['trust'] );
+		$this->assertSame( array( 'plug@1.0', 'plug@1.0' ), $module->fetched );
+	}
+
+	public function test_not_published_on_wporg_keeps_baseline_only_monitoring_and_is_cached() {
+		$module = $this->wporg_module( '1.0', false );
+		$module->run_scan();
+		$this->assertSame( 'first_seen', get_option( Blt_Secure_Baseline::BASELINE_OPTION )['plugin/plug']['trust'] );
+		$this->assertSame( 'absent', get_option( Blt_Secure_Baseline::WPORG_CACHE_OPTION )['plug@1.0']['verdict'] );
+		$module->run_scan();
+		$module->run_scan();
+		$this->assertSame( array( 'plug@1.0' ), $module->fetched, '404 is remembered for the TTL' );
+	}
+
+	public function test_non_wporg_plugins_never_fetch() {
+		$module = $this->module( '1.0' ); // slug '' and no w.org id.
+		$module->run_scan();
+		$this->assertSame( array(), $module->fetched );
+		$this->assertSame( 'first_seen', get_option( Blt_Secure_Baseline::BASELINE_OPTION )['plugin/plug']['trust'] );
+	}
+
+	public function test_local_drift_against_the_baseline_carries_its_source() {
+		$module = $this->wporg_module( '1.0', $this->matching_manifest() );
+		$module->run_scan();
+		file_put_contents( $this->dir . '/plug/plug.php', '<?php // tampered after baseline' );
+		$payload = $module->run_scan();
+		$this->assertCount( 1, $payload['findings'] );
+		$this->assertSame( 'baseline', $payload['findings'][0]['source'] );
+		$this->assertSame( array( 'plug@1.0', 'plug@1.0' ), $module->fetched, 'the changed state is checked against the release once; it does not match, so it is drift' );
+		$this->assertSame( 'wporg_checksums', get_option( Blt_Secure_Baseline::BASELINE_OPTION )['plugin/plug']['trust'], 'the baseline and its trust are kept until the finding is acknowledged' );
+	}
+
+	public function test_fetches_per_scan_are_capped_and_the_rest_are_verified_next_time() {
+		$module = $this->wporg_module( '1.0', $this->matching_manifest() );
+		$targets = array();
+		for ( $i = 0; $i < 7; $i++ ) {
+			$t            = $module->fake_targets[0];
+			$t['key']     = 'plugin/plug' . $i;
+			$t['slug']    = 'plug' . $i;
+			$t['file']    = 'plug' . $i . '/plug.php';
+			$targets[]    = $t;
+			$module->fake_manifests[ 'plug' . $i . '@1.0' ] = $this->matching_manifest();
+			$GLOBALS['blt_test_site_transients']['update_plugins']->no_update[ $t['file'] ] = (object) array( 'id' => 'w.org/plugins/plug' . $i );
+		}
+		$module->fake_targets = $targets;
+
+		$module->run_scan();
+		$this->assertCount( Blt_Secure_Baseline::MAX_REMOTE, $module->fetched );
+		$index   = get_option( Blt_Secure_Baseline::BASELINE_OPTION );
+		$trusted = array_filter(
+			$index,
+			static function ( $e ) {
+				return 'wporg_checksums' === $e['trust'];
+			}
+		);
+		$this->assertCount( 5, $trusted );
+
+		$module->run_scan();
+		$this->assertCount( 7, $module->fetched, 'the two unverified ones are verified next scan; the five cached ones cost nothing' );
+		$index = get_option( Blt_Secure_Baseline::BASELINE_OPTION );
+		foreach ( $index as $e ) {
+			$this->assertSame( 'wporg_checksums', $e['trust'] );
+		}
 	}
 
 	// -------------------------------------------------------------------
