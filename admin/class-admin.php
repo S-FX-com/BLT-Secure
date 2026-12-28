@@ -73,6 +73,7 @@ class Blt_Secure_Admin {
 		add_action( 'wp_ajax_blt_secure_whitelist_add', array( $this, 'ajax_whitelist_add' ) );
 		add_action( 'wp_ajax_blt_secure_whitelist_remove', array( $this, 'ajax_whitelist_remove' ) );
 		add_action( 'admin_notices', array( $this, 'update_token_notice' ) );
+		add_action( 'admin_notices', array( $this, 'update_refused_notice' ) );
 	}
 
 	/**
@@ -323,6 +324,40 @@ class Blt_Secure_Admin {
 			esc_html__( 'plugin updates cannot be checked — no GitHub access token is configured. Add one on the Advanced tab, or define BLT_SECURE_GITHUB_TOKEN in wp-config.php.', 'blt-secure' ),
 			esc_url( self::tab_url( 'advanced' ) ),
 			esc_html__( 'Add token', 'blt-secure' )
+		);
+	}
+
+	/**
+	 * Admin notice: the last update was refused by the release-signature
+	 * guard (or the source-archive guard). Shown once to administrators on
+	 * the update screens and our own pages, then cleared.
+	 *
+	 * @return void
+	 */
+	public function update_refused_notice() {
+		global $pagenow;
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+
+		$on_updates_screen = in_array( $pagenow, array( 'plugins.php', 'update-core.php', 'update.php' ), true );
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$on_our_screen = 'admin.php' === $pagenow && isset( $_GET['page'] ) && 0 === strpos( sanitize_key( wp_unslash( $_GET['page'] ) ), 'blt-secure' );
+		if ( ! $on_updates_screen && ! $on_our_screen ) {
+			return;
+		}
+
+		$reason = get_transient( Blt_Secure_Updater::REFUSED_TRANSIENT );
+		if ( ! is_string( $reason ) || '' === $reason ) {
+			return;
+		}
+		delete_transient( Blt_Secure_Updater::REFUSED_TRANSIENT );
+
+		printf(
+			'<div class="notice notice-error"><p><strong>%s</strong> %s</p></div>',
+			esc_html__( 'BLT Secure update refused:', 'blt-secure' ),
+			esc_html( $reason )
 		);
 	}
 

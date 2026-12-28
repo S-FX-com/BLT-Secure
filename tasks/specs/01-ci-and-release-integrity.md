@@ -14,22 +14,27 @@
   Buoy's agent already does this properly (Ed25519-signed zips).
 
 ## Status
-Steps 1 and 2 are **done**: `.github/workflows/ci.yml` runs lint + the suite on PHP 7.4–8.4 (phpcs once), and
+Steps 1 and 2 were done earlier: `.github/workflows/ci.yml` runs lint + the suite on PHP 7.4–8.4 (phpcs once), and
 the 7.4 gate is `tests/test-php74-compat.php` — PHPCompatibility was tried and cannot see PHP 8 (9.x has no PHP 8
-sniffs; 10.x needs PHP_CodeSniffer 4, which WPCS does not support), so do not add it. Remaining: steps 3 and 4.
+sniffs; 10.x needs PHP_CodeSniffer 4, which WPCS does not support), so do not add it.
+
+Steps 3, 4 and 5 are **code complete as of 2026-12-28** (branch `sfx/spec01-signed-releases`). Remaining: the key
+ceremony itself (approved 2026-12-28; steps in `tasks/lessons.md`) and the smoke items under Phase 8 / 01 in
+`tasks/todo.md`. **Until the ceremony is done the release workflow fails closed at the sign step and no release
+can be cut** — that is by design.
 
 ## Steps
 1. **(done) `.github/workflows/ci.yml`** on `pull_request` and `push`: matrix PHP `7.4, 8.0, 8.1, 8.2, 8.3, 8.4`
    → `composer install`, `composer lint`, `composer phpcs`, `composer test`; plus a Node job
    running `cd dashboard && node --test` while `dashboard/` exists. Set `sodium` and `openssl` extensions.
 2. **(done, different tool) PHP 7.4 gate** — `tests/test-php74-compat.php` (token-level, no dependencies).
-3. **Release workflow.** Make `release.yml` depend on CI success (`workflow_run` or a reusable
+3. **(done) Release workflow.** Make `release.yml` depend on CI success (`workflow_run` or a reusable
    workflow). Order: determine bump → build zip → verify zip → **then** commit/tag/push. Use an
    annotated tag created by the workflow itself at the built commit. Parse bump level from the
    squash-merge title / head commit only, with word boundaries (`(^|\s)#minor(\s|$)`). Pin every
    third-party action to a full commit SHA (look the SHAs up at implementation time).
    Add `dashboard`, `build`, `node_modules` to the verify step's "must not ship" list.
-4. **Signed releases.** Mirror Buoy's scheme (`DECISIONS D-2026-08-27-02`): CI signs
+4. **(done) Signed releases.** Mirror Buoy's scheme (`DECISIONS D-2026-08-27-02`): CI signs
    `blt-secure-<v>.zip` with an Ed25519 key held as a GitHub Actions secret, publishes
    `blt-secure-<v>.zip.sig` next to it. The plugin embeds the public key and verifies the detached
    signature in `upgrader_pre_download` (before any byte is installed) with
@@ -38,7 +43,7 @@ sniffs; 10.x needs PHP_CodeSniffer 4, which WPCS does not support), so do not ad
    it never falls back to GitHub's source zip.
    Key ceremony is the same as Buoy's: generate offline, store the private half only as a CI secret,
    embed the public half; a placeholder key must fail closed.
-5. Document the ceremony in `tasks/lessons.md`.
+5. **(done)** Document the ceremony in `tasks/lessons.md`.
 
 ## Done when
 - A PR that adds `match`/`fdiv()`/union types fails CI (the compat test) and on the 7.4 job.

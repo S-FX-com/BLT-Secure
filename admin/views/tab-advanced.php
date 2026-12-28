@@ -282,6 +282,17 @@ $blt_secure_events   = is_array( $blt_secure_events ) ? array_slice( array_rever
 				}
 				?>
 			</p>
+			<p class="blt-setting-desc">
+				<?php
+				if ( ! Blt_Secure_Release_Signature::sodium_available() ) {
+					esc_html_e( 'Release signatures: this server has no libsodium, so signed updates cannot be verified and will be refused.', 'blt-secure' );
+				} elseif ( Blt_Secure_Release_Signature::key_is_placeholder() ) {
+					esc_html_e( 'Release signatures: this build carries a placeholder signing key, so every update will be refused until a build with the real key is installed.', 'blt-secure' );
+				} else {
+					esc_html_e( 'Release signatures: every update is verified against the BLT Secure release key before it is installed.', 'blt-secure' );
+				}
+				?>
+			</p>
 			<?php
 			/*
 			 * Only for users who can actually reach the destination. The link

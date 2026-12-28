@@ -40,6 +40,31 @@ class Blt_Secure_Updater {
 	const REQUIRE_RELEASE_ASSETS = 2;
 
 	/**
+	 * GitHub API endpoint for one release by tag (the tag is appended).
+	 */
+	const RELEASE_BY_TAG_URL = 'https://api.github.com/repos/S-FX-com/BLT-Secure/releases/tags/';
+
+	/**
+	 * Transient (options-table backed, `blt_sec_` prefix so uninstall purges
+	 * it) that carries the reason the last update was refused to the admin
+	 * notice on the Plugins screen.
+	 */
+	const REFUSED_TRANSIENT = 'blt_sec_update_refused';
+
+	/**
+	 * Largest release-metadata body accepted from the GitHub API.
+	 */
+	const MAX_RELEASE_JSON = 262144;
+
+	/**
+	 * The token in force for this request, kept for the static
+	 * upgrader_pre_download guard (which WordPress calls with no instance).
+	 *
+	 * @var string|null
+	 */
+	private static $request_token = null;
+
+	/**
 	 * Credential store.
 	 *
 	 * @var Blt_Secure_Credential_Store
@@ -94,7 +119,8 @@ class Blt_Secure_Updater {
 
 		$checker->setBranch( 'main' );
 
-		$token = $this->token();
+		$token               = $this->token();
+		self::$request_token = $token;
 		if ( null !== $token ) {
 			$checker->setAuthentication( $token );
 		}
@@ -117,7 +143,7 @@ class Blt_Secure_Updater {
 			10,
 			2
 		);
-		add_filter( 'upgrader_pre_download', array( __CLASS__, 'guard_package' ), 10, 2 );
+		add_filter( 'upgrader_pre_download', array( __CLASS__, 'guard_package' ), 10, 4 );
 
 		/*
 		 * Family update policy: at most one automatic check a day, anchored to
@@ -163,21 +189,267 @@ class Blt_Secure_Updater {
 	}
 
 	/**
-	 * upgrader_pre_download: refuse a source archive of this repository.
+	 * upgrader_pre_download: refuse a source archive of this repository, and
+	 * for a release asset download it ourselves and verify its Ed25519
+	 * signature before WordPress sees a single byte of it.
 	 *
-	 * @param mixed  $reply   Short-circuit value (false = proceed).
-	 * @param string $package Package URL.
-	 * @return mixed
+	 * Returning a local path short-circuits WP_Upgrader::download_package();
+	 * the upgrader installs that file and deletes it afterwards. Any failure
+	 * returns a WP_Error (the upgrader aborts) and leaves a reason for the
+	 * admin notice.
+	 *
+	 * @param mixed  $reply      Short-circuit value (false = proceed).
+	 * @param string $package    Package URL.
+	 * @param object $upgrader   WP_Upgrader instance (unused).
+	 * @param array  $hook_extra Extra hook data; 'plugin' is the basename.
+	 * @return mixed False to proceed, a local path, or WP_Error.
 	 */
-	public static function guard_package( $reply, $package ) {
+	public static function guard_package( $reply, $package, $upgrader = null, $hook_extra = array() ) {
+		unset( $upgrader );
 		$package = (string) $package;
-		if ( false !== stripos( $package, 'S-FX-com/BLT-Secure' ) && ! self::is_release_asset_url( $package ) ) {
-			return new WP_Error(
-				'blt_secure_source_archive',
-				__( 'BLT Secure only installs the CI-built release package, not a source archive. Update was not installed.', 'blt-secure' )
+
+		if ( false === stripos( $package, 'S-FX-com/BLT-Secure' ) ) {
+			return $reply; // Another plugin's package: not ours to judge.
+		}
+
+		if ( ! self::is_release_asset_url( $package ) ) {
+			return self::refuse(
+				new WP_Error(
+					'blt_secure_source_archive',
+					__( 'BLT Secure only installs the CI-built release package, not a source archive. Update was not installed.', 'blt-secure' )
+				)
 			);
 		}
-		return $reply;
+
+		if ( false !== $reply ) {
+			return $reply; // Someone earlier already supplied the file or an error.
+		}
+
+		$basename = is_array( $hook_extra ) && isset( $hook_extra['plugin'] ) ? (string) $hook_extra['plugin'] : '';
+		$tag      = self::release_tag_for( $package, self::new_version_from_transient( $basename ) );
+		if ( null === $tag ) {
+			return self::refuse(
+				new WP_Error(
+					'blt_secure_sig_no_release',
+					__( 'Could not determine which release this package belongs to, so its signature cannot be checked. Update was not installed.', 'blt-secure' )
+				)
+			);
+		}
+
+		$release = self::fetch_release( $tag, self::$request_token );
+		if ( is_wp_error( $release ) ) {
+			return self::refuse( $release );
+		}
+
+		$asset = self::signature_asset( $release, $package );
+		if ( null === $asset ) {
+			return self::refuse(
+				new WP_Error(
+					'blt_secure_sig_missing',
+					__( 'The release has no signature file next to its package. Update was not installed.', 'blt-secure' )
+				)
+			);
+		}
+
+		$text = self::fetch_signature_text( $asset, self::$request_token );
+		if ( is_wp_error( $text ) ) {
+			return self::refuse( $text );
+		}
+		$signature = Blt_Secure_Release_Signature::decode_signature( $text );
+
+		$file = download_url( $package );
+		if ( is_wp_error( $file ) ) {
+			return self::refuse( $file );
+		}
+
+		$verified = Blt_Secure_Release_Signature::verify_file( $file, $signature );
+		if ( is_wp_error( $verified ) ) {
+			wp_delete_file( $file );
+			return self::refuse( $verified );
+		}
+
+		delete_transient( self::REFUSED_TRANSIENT );
+		return $file;
+	}
+
+	/**
+	 * Record why an update was refused (for the admin notice) and pass the
+	 * error through.
+	 *
+	 * @param WP_Error $error The refusal.
+	 * @return WP_Error
+	 */
+	private static function refuse( WP_Error $error ) {
+		set_transient( self::REFUSED_TRANSIENT, $error->get_error_message(), DAY_IN_SECONDS );
+		return $error;
+	}
+
+	/**
+	 * The git tag a package belongs to: from a browser download URL directly,
+	 * otherwise from the version the update transient announced.
+	 *
+	 * Pure function (unit-tested).
+	 *
+	 * @param string      $package     Package URL.
+	 * @param string|null $new_version Version from the update transient, if known.
+	 * @return string|null Tag such as "v1.2.3".
+	 */
+	public static function release_tag_for( $package, $new_version = null ) {
+		$parts = wp_parse_url( (string) $package );
+		if ( is_array( $parts ) && ! empty( $parts['path'] ) && 1 === preg_match( '#/releases/download/(v\d+\.\d+\.\d+)/#', $parts['path'], $m ) ) {
+			return $m[1];
+		}
+		if ( is_string( $new_version ) && 1 === preg_match( '/^\d+\.\d+\.\d+$/', $new_version ) ) {
+			return 'v' . $new_version;
+		}
+		return null;
+	}
+
+	/**
+	 * The version WordPress is about to install for this plugin, from the
+	 * update_plugins site transient, or null.
+	 *
+	 * @param string $basename Plugin basename.
+	 * @return string|null
+	 */
+	public static function new_version_from_transient( $basename ) {
+		if ( '' === $basename ) {
+			return null;
+		}
+		$updates = get_site_transient( 'update_plugins' );
+		if ( is_object( $updates ) && isset( $updates->response[ $basename ] ) && is_object( $updates->response[ $basename ] ) && ! empty( $updates->response[ $basename ]->new_version ) ) {
+			return (string) $updates->response[ $basename ]->new_version;
+		}
+		return null;
+	}
+
+	/**
+	 * Locate the `.sig` asset that belongs to exactly the package being
+	 * installed: the package must be one of the release's assets (by browser
+	 * or API URL) and the signature is the asset named `<package>.sig`.
+	 *
+	 * Pure function (unit-tested).
+	 *
+	 * @param array  $release Decoded release JSON (needs 'assets').
+	 * @param string $package Package URL.
+	 * @return array{api: string, browser: string}|null
+	 */
+	public static function signature_asset( $release, $package ) {
+		if ( ! is_array( $release ) || empty( $release['assets'] ) || ! is_array( $release['assets'] ) ) {
+			return null;
+		}
+		$zip_name = null;
+		foreach ( $release['assets'] as $asset ) {
+			if ( ! is_array( $asset ) || empty( $asset['name'] ) ) {
+				continue;
+			}
+			$urls = array(
+				isset( $asset['browser_download_url'] ) ? (string) $asset['browser_download_url'] : '',
+				isset( $asset['url'] ) ? (string) $asset['url'] : '',
+			);
+			if ( in_array( $package, $urls, true ) && 1 === preg_match( self::ASSET_REGEX, (string) $asset['name'] ) ) {
+				$zip_name = (string) $asset['name'];
+				break;
+			}
+		}
+		if ( null === $zip_name ) {
+			return null;
+		}
+		foreach ( $release['assets'] as $asset ) {
+			if ( is_array( $asset ) && isset( $asset['name'] ) && $zip_name . '.sig' === $asset['name'] ) {
+				$api     = isset( $asset['url'] ) ? (string) $asset['url'] : '';
+				$browser = isset( $asset['browser_download_url'] ) ? (string) $asset['browser_download_url'] : '';
+				if ( '' === $api && '' === $browser ) {
+					return null;
+				}
+				return array(
+					'api'     => $api,
+					'browser' => $browser,
+				);
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Fetch one release's metadata by tag.
+	 *
+	 * @param string      $tag   Tag such as "v1.2.3".
+	 * @param string|null $token GitHub token, if any.
+	 * @return array|WP_Error Decoded JSON.
+	 */
+	public static function fetch_release( $tag, $token = null ) {
+		$response = wp_safe_remote_get(
+			self::RELEASE_BY_TAG_URL . rawurlencode( (string) $tag ),
+			array(
+				'timeout'             => 15,
+				'limit_response_size' => self::MAX_RELEASE_JSON,
+				'headers'             => self::api_headers( $token, 'application/vnd.github+json' ),
+			)
+		);
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		$body = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		if ( 200 !== $code || ! is_array( $body ) ) {
+			return new WP_Error(
+				'blt_secure_sig_release_lookup',
+				sprintf(
+					/* translators: %d: HTTP status code */
+					__( 'Could not read the release metadata from GitHub (HTTP %d), so the package signature cannot be checked. Update was not installed.', 'blt-secure' ),
+					$code
+				)
+			);
+		}
+		return $body;
+	}
+
+	/**
+	 * Download the text of a `.sig` asset. With a token the API URL is used
+	 * (works on a private repository); otherwise the public browser URL.
+	 *
+	 * @param array       $asset Result of signature_asset().
+	 * @param string|null $token GitHub token, if any.
+	 * @return string|WP_Error
+	 */
+	public static function fetch_signature_text( $asset, $token = null ) {
+		$use_api = null !== $token && '' !== $asset['api'];
+		$url     = $use_api ? $asset['api'] : ( '' !== $asset['browser'] ? $asset['browser'] : $asset['api'] );
+
+		$response = wp_safe_remote_get(
+			$url,
+			array(
+				'timeout'             => 15,
+				'limit_response_size' => Blt_Secure_Release_Signature::MAX_SIGNATURE_TEXT,
+				'headers'             => self::api_headers( $use_api ? $token : null, 'application/octet-stream' ),
+			)
+		);
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+		if ( 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
+			return new WP_Error(
+				'blt_secure_sig_download',
+				__( 'The release signature file could not be downloaded. Update was not installed.', 'blt-secure' )
+			);
+		}
+		return (string) wp_remote_retrieve_body( $response );
+	}
+
+	/**
+	 * Request headers for the GitHub API.
+	 *
+	 * @param string|null $token  Token, or null for anonymous.
+	 * @param string      $accept Accept header.
+	 * @return array
+	 */
+	private static function api_headers( $token, $accept ) {
+		$headers = array( 'Accept' => $accept );
+		if ( is_string( $token ) && '' !== $token ) {
+			$headers['Authorization'] = 'Bearer ' . $token;
+		}
+		return $headers;
 	}
 
 	/**

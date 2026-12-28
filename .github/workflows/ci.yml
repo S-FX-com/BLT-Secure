@@ -4,9 +4,9 @@
 # The plugin promises PHP 7.4+, so the suite runs on the whole supported range. The
 # token-level 7.4 gate (tests/test-php74-compat.php) fails the build on 8.0+ syntax.
 #
-# Third-party actions are pinned to major tags here (read-only token, no secrets);
-# tasks/specs/01-ci-and-release-integrity.md pins them to commit SHAs together with the
-# release workflow, which does hold write permission.
+# Every third-party action is pinned to a full commit SHA (the tag it was looked up
+# from is in the trailing comment). release.yml calls this workflow (workflow_call)
+# and only releases when it succeeds, so a failing test cannot ship.
 
 name: CI
 
@@ -14,6 +14,7 @@ on:
   pull_request:
   push:
     branches-ignore: [main]
+  workflow_call:
 
 permissions:
   contents: read
@@ -31,9 +32,9 @@ jobs:
       matrix:
         php: ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2 (2.41.0)
         with:
           php-version: ${{ matrix.php }}
           extensions: sodium, openssl, mbstring, json
@@ -58,8 +59,8 @@ jobs:
     name: Legacy dashboard Worker
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
       - name: Worker tests

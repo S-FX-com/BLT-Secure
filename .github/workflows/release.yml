@@ -1,14 +1,27 @@
-# Release automation: every push to main (i.e. every merge) bumps the plugin
-# version, tags it, builds the distribution zip, and publishes a GitHub
-# release whose asset the plugin-update-checker on client sites installs.
+# Release automation: every push to main (i.e. every merge) runs CI, bumps the
+# plugin version, builds the distribution zip, signs it, verifies both, and
+# only THEN commits, tags and publishes a GitHub release whose assets the
+# plugin-update-checker on client sites installs.
 #
-# Bump level: patch by default; put #minor or #major anywhere in a commit
-# message in the push (squash-merge titles count), or run the workflow
-# manually with the bump input.
+# Order matters (tasks/specs/01-ci-and-release-integrity.md):
+#   CI green → bump level → bump files → build zip → sign → verify zip + signature
+#   → commit + annotated tag → push → publish release (zip + .sig).
+# A failure anywhere before the push leaves main un-bumped and nothing published.
+#
+# Bump level: patch by default; a whole-word #minor or #major in the head
+# commit's message (the squash-merge title) — "#minority" does not count — or
+# run the workflow manually with the bump input.
+#
+# Signing: BLT_SECURE_RELEASE_SIGNING_KEY (repository secret, base64 Ed25519
+# secret key from .github/scripts/release-keygen.php). The verify step checks
+# the signature with the public key embedded in the built zip, so a missing
+# secret, a mismatched key pair or a placeholder key all stop the release.
 #
 # Loop prevention (three layers): pushes made with GITHUB_TOKEN never
 # trigger workflows (GitHub built-in), the bump commit carries [skip ci],
 # and the actor guard below skips bot-initiated runs.
+#
+# Every third-party action is pinned to a full commit SHA (tag in the comment).
 #
 # NOTE: if branch protection is ever enabled on main, the bot's direct push
 # will be rejected — grant the Actions app a ruleset bypass, or switch the
@@ -28,46 +41,50 @@ on:
         default: patch
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-main
   cancel-in-progress: false
 
 jobs:
-  release:
+  ci:
     if: github.actor != 'github-actions[bot]'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  release:
+    needs: ci
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2 (2.41.0)
         with:
           php-version: '8.2'
+          extensions: sodium, zip
           coverage: none
 
       - name: Determine bump level
         id: level
+        env:
+          INPUT_BUMP: ${{ github.event.inputs.bump }}
         run: |
-          LEVEL="${{ github.event.inputs.bump }}"
-          if [ -z "$LEVEL" ]; then
-            LEVEL=patch
-            RANGE="${{ github.event.before }}..${{ github.sha }}"
-            # On force-push or first push the 'before' sha may be unknown; fall back to the head commit.
-            if ! MESSAGES=$(git log --format=%B "$RANGE" 2>/dev/null); then
-              MESSAGES=$(git log -1 --format=%B "${{ github.sha }}")
-            fi
-            case "$MESSAGES" in
-              *'#major'*) LEVEL=major ;;
-              *'#minor'*) LEVEL=minor ;;
-            esac
+          if [ -n "$INPUT_BUMP" ]; then
+            LEVEL="$INPUT_BUMP"
+          else
+            MESSAGE=$(git log -1 --format=%B "$GITHUB_SHA")
+            LEVEL=$(php .github/scripts/bump-level.php "$MESSAGE")
           fi
           echo "level=$LEVEL" >> "$GITHUB_OUTPUT"
           echo "Bump level: $LEVEL"
 
-      - name: Bump version
+      - name: Bump version (working tree only)
         id: bump
         run: |
           VERSION=$(php .github/scripts/bump-version.php "${{ steps.level.outputs.level }}")
@@ -81,16 +98,10 @@ jobs:
           grep -q "^ \* Version:[[:space:]]*${V}\$" blt-secure.php
           grep -q "define( 'BLT_SECURE_VERSION', '${V}' );" blt-secure.php
           grep -q "^Stable tag: ${V}\$" readme.txt
-
-      - name: Commit, tag, push
-        run: |
-          V="${{ steps.bump.outputs.version }}"
-          git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "chore(release): v${V} [skip ci]"
-          git tag "v${V}"
-          git pull --rebase origin main
-          git push origin main --follow-tags
+          if git rev-parse -q --verify "refs/tags/v${V}" >/dev/null; then
+            echo "Tag v${V} already exists" >&2
+            exit 1
+          fi
 
       - name: Build distribution zip
         run: |
@@ -99,7 +110,12 @@ jobs:
           rsync -a --exclude-from=.distignore --exclude=.git --exclude=.github ./ build/blt-secure/
           cd build && zip -rq "blt-secure-${V}.zip" blt-secure
 
-      - name: Verify zip contents
+      - name: Sign zip
+        env:
+          BLT_SECURE_RELEASE_SIGNING_KEY: ${{ secrets.BLT_SECURE_RELEASE_SIGNING_KEY }}
+        run: php .github/scripts/sign-release.php "build/blt-secure-${{ steps.bump.outputs.version }}.zip"
+
+      - name: Verify zip contents and signature
         run: |
           V="${{ steps.bump.outputs.version }}"
           Z="build/blt-secure-${V}.zip"
@@ -109,14 +125,34 @@ jobs:
           # PUC's internal vendor dir must ship.
           echo "$LIST" | grep -q 'blt-secure/includes/lib/plugin-update-checker/vendor/Parsedown'
           # Dev-only dirs must not ship.
-          ! echo "$LIST" | grep -qE 'blt-secure/(tests|tasks|vendor)/'
+          ! echo "$LIST" | grep -qE 'blt-secure/(tests|tasks|vendor|dashboard|build|node_modules|\.github)/'
+          ! echo "$LIST" | grep -qE 'blt-secure/(composer\.(json|lock)|phpcs\.xml\.dist|phpunit\.xml\.dist|CLAUDE\.md|DESIGN\.md)$'
           # The packaged header must carry the released version.
           unzip -p "$Z" blt-secure/blt-secure.php | grep -q "Version:[[:space:]]*${V}"
+          # The signature must verify with the public key embedded in THIS zip
+          # (proves the secret matches, and the key is not the placeholder).
+          php .github/scripts/verify-release.php "$Z" "$Z.sig"
+
+      - name: Commit, tag, push
+        run: |
+          V="${{ steps.bump.outputs.version }}"
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore(release): v${V} [skip ci]"
+          git tag -a "v${V}" -m "v${V}"
+          # No rebase: the tag must point at exactly the tree that was built
+          # and signed. If main moved meanwhile the push is rejected, nothing
+          # is bumped or published, and the next push to main releases.
+          git push origin HEAD:main
+          git push origin "refs/tags/v${V}"
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: v${{ steps.bump.outputs.version }}
           name: v${{ steps.bump.outputs.version }}
           generate_release_notes: true
-          files: build/blt-secure-${{ steps.bump.outputs.version }}.zip
+          fail_on_unmatched_files: true
+          files: |
+            build/blt-secure-${{ steps.bump.outputs.version }}.zip
+            build/blt-secure-${{ steps.bump.outputs.version }}.zip.sig

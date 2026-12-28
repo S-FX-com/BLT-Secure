@@ -45,6 +45,24 @@ function blt_secure_next_version( $current, $level ) {
 }
 
 /**
+ * Bump level from a commit message: a whole-word "#major" or "#minor"
+ * (surrounded by whitespace or line edges), otherwise patch. Major wins.
+ *
+ * @param string $message Commit message (title and body).
+ * @return string major|minor|patch
+ */
+function blt_secure_bump_level_from_message( $message ) {
+	$message = (string) $message;
+	if ( preg_match( '/(^|\s)#major(?=\s|$)/', $message ) ) {
+		return 'major';
+	}
+	if ( preg_match( '/(^|\s)#minor(?=\s|$)/', $message ) ) {
+		return 'minor';
+	}
+	return 'patch';
+}
+
+/**
  * Apply the bump to file contents.
  *
  * @param string $plugin_file Contents of blt-secure.php.

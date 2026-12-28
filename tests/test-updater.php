@@ -103,7 +103,12 @@ class Test_Updater_Package_Policy extends TestCase {
 	public function test_guard_blocks_a_source_archive_of_this_repo_only() {
 		$archive = 'https://api.github.com/repos/S-FX-com/BLT-Secure/zipball/v9.9.9';
 		$this->assertInstanceOf( WP_Error::class, Blt_Secure_Updater::guard_package( false, $archive ) );
-		$this->assertFalse( Blt_Secure_Updater::guard_package( false, 'https://api.github.com/repos/S-FX-com/BLT-Secure/releases/assets/42' ) );
+		// A release asset is never passed through to WordPress untouched: the
+		// guard downloads and verifies it itself (tests/test-release-signature.php).
+		// With no way to resolve the release, it is refused, not forwarded.
+		$asset = Blt_Secure_Updater::guard_package( false, 'https://api.github.com/repos/S-FX-com/BLT-Secure/releases/assets/42' );
+		$this->assertInstanceOf( WP_Error::class, $asset );
+		$this->assertSame( 'blt_secure_sig_no_release', $asset->get_error_code() );
 		// Other plugins' packages pass through untouched.
 		$this->assertFalse( Blt_Secure_Updater::guard_package( false, 'https://downloads.wordpress.org/plugin/akismet.zip' ) );
 		$this->assertSame( 'kept', Blt_Secure_Updater::guard_package( 'kept', 'https://downloads.wordpress.org/plugin/akismet.zip' ) );

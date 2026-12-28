@@ -413,6 +413,7 @@ $blt_test_requires = array(
 	'includes/modules/class-upload-guard.php',
 	'includes/modules/class-login-hardening.php',
 	'includes/class-ip-resolver.php',
+	'includes/class-release-signature.php',
 	'includes/class-updater.php',
 	'includes/health/class-health-result.php',
 	'includes/health/class-health-context.php',
@@ -730,3 +731,60 @@ if ( ! function_exists( 'blt_test_http_request' ) ) {
 }
 
 $GLOBALS['blt_test_requests'] = array();
+
+// ---------------------------------------------------------------------------
+// Shims for the signed-update guard tests (spec 01).
+// ---------------------------------------------------------------------------
+
+$GLOBALS['blt_test_site_transients'] = array();
+$GLOBALS['blt_test_download']        = null;
+$GLOBALS['blt_test_deleted_files']   = array();
+
+if ( ! function_exists( 'get_site_transient' ) ) {
+	/**
+	 * WP shim.
+	 *
+	 * @param string $key Key.
+	 * @return mixed
+	 */
+	function get_site_transient( $key ) {
+		return isset( $GLOBALS['blt_test_site_transients'][ $key ] ) ? $GLOBALS['blt_test_site_transients'][ $key ] : false;
+	}
+}
+
+if ( ! function_exists( 'download_url' ) ) {
+	/**
+	 * WP shim — replays $GLOBALS['blt_test_download'] (a local path or a
+	 * WP_Error) instead of fetching anything.
+	 *
+	 * @param string $url URL.
+	 * @return string|WP_Error
+	 */
+	function download_url( $url ) {
+		$GLOBALS['blt_test_requests'][] = array(
+			'method' => 'DOWNLOAD',
+			'url'    => $url,
+			'args'   => array(),
+		);
+		$next = $GLOBALS['blt_test_download'];
+		if ( null === $next ) {
+			return new WP_Error( 'http_404', 'No download queued' );
+		}
+		return $next;
+	}
+}
+
+if ( ! function_exists( 'wp_delete_file' ) ) {
+	/**
+	 * WP shim — records and deletes.
+	 *
+	 * @param string $file Path.
+	 * @return void
+	 */
+	function wp_delete_file( $file ) {
+		$GLOBALS['blt_test_deleted_files'][] = $file;
+		if ( is_file( $file ) ) {
+			unlink( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+		}
+	}
+}
